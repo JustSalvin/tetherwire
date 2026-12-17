@@ -219,7 +219,7 @@ namespace Tetherwire
                 if (err == "PairingDialogResponsePending")
                     show(DeviceMonitor.TrustComputer, "Tap Trust on your iPhone and enter your passcode.");
                 else if (err == "PasswordProtected")
-                    show(DeviceMonitor.Unlock, "Unlock your iPhone to see the trust request.");
+                    show(DeviceMonitor.UnlockPhone, "Unlock your iPhone to see the trust request.");
                 else if (err == "UserDeniedPairing")
                     throw new ReconnectRequired(ReconnectRequired.Declined);
                 else
@@ -270,7 +270,7 @@ namespace Tetherwire
                     if (mismatch)
                         throw new IOException("The iPhone's key does not match the one saved when it trusted this " +
                                               "PC. To trust it again, delete " + rec.Location + ".", e);
-                    if (e.InnerException is OperationCanceledException)
+                    if (SessionStop.Stop || e.InnerException is OperationCanceledException)
                         throw new OperationCanceledException();
                     if (e.InnerException is TimeoutException)
                         throw new TimeoutException(e.InnerException.Message, e);

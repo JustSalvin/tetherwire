@@ -165,7 +165,8 @@ namespace Tetherwire
         // Lease times count from when the request was sent (RFC 2131 4.4.5), like renewals.
         public long Granted = Stopwatch.GetTimestamp();
         public long Age { get { return (Stopwatch.GetTimestamp() - Granted) / Stopwatch.Frequency; } }
-        // Seconds the address may still be used: a lease is capped to a day and ends a little early.
+        // Seconds the address may still be used before any renewal (Renewal tracks it afterwards): a lease is
+        // capped to a day and ends a little early.
         public int Left { get { return Life(Seconds) - Margin - (int)Age; } }
         internal const int Margin = 5;
         internal static int Life(uint seconds)

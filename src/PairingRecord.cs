@@ -18,7 +18,8 @@ namespace Tetherwire
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
 
         // Only administrators and SYSTEM may read a record: machine-scoped DPAPI opens its host key for anyone
-        // who can read the file. Set on every load and save, so permissions a restored copy brought are dropped.
+        // who can read the file. Set on every load, so permissions a restored copy brought are dropped; a saved
+        // record takes the folder's.
         static void Restrict(string path)
         {
             var acl = new FileSecurity();

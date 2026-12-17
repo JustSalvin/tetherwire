@@ -24,8 +24,10 @@ namespace Tetherwire
                         stopped.Reset();
                         return;
                     }
+                    bool first = !stopped.IsSet; // Later failures of the threads ending need no new interrupt
                     stopped.Set();
-                    Run(interrupt);
+                    if (first)
+                        Run(interrupt);
                 }
             }
         }
@@ -311,12 +313,18 @@ namespace Tetherwire
                 Volatile.Write(ref Received, Received + delivered);
         }
 
+        // Routes last at most 2 minutes, refreshed while the lease lasts.
+        int RouteLife(long now)
+        {
+            return Math.Max(1, Math.Min(120, renewal.Left(now)));
+        }
+
         // Watch USB progress and renew the lease and routes.
         void Control(Action<Session> online)
         {
             if (SessionStop.Stop)
                 return;
-            int lifetime = Math.Min(120, renewal.Left(Now));
+            int lifetime = RouteLife(Now);
             using (var route = new Routes.Default(tun, lifetime, false))
             using (var block6 = Routes.Default.Optional(tun, lifetime))
             {
@@ -347,7 +355,7 @@ namespace Tetherwire
                         Log.Write("Lease renewed. " + Health());
                     if (renewed || now >= refresh)
                     {
-                        int life = Math.Max(1, Math.Min(120, renewal.Left(now)));
+                        int life = RouteLife(now);
                         route.Refresh(life);
                         if (refresh6)
                         {

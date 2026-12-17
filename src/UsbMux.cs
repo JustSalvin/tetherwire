@@ -479,7 +479,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                if (e is OperationCanceledException || e is IOException)
+                if (e is OperationCanceledException || e is IOException || e is TimeoutException)
                     throw;
                 throw new IOException("Invalid reply from Apple Mobile Device Service.", e);
             }

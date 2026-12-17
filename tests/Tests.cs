@@ -871,6 +871,11 @@ static class Tests
             Setup.WriteIfDifferent(file, new byte[] { 4, 5 });
             byte[] now = File.ReadAllBytes(file);
             Check(now.Length == 2 && now[0] == 4 && now[1] == 5, "Different file replaced");
+            Setup.WriteIfDifferent(file, new byte[] { 4, 6 });
+            now = File.ReadAllBytes(file);
+            Check(now.Length == 2 && now[1] == 6, "Same length, different content replaced");
+            Setup.WriteIfDifferent(file, new byte[] { 4 });
+            Check(File.ReadAllBytes(file).Length == 1, "Shorter content replaced, not taken as a prefix");
             Check(Directory.GetFiles(root).Length == 1, "No temporary file left");
         }
         finally

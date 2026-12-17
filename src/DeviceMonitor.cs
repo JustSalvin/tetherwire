@@ -182,7 +182,7 @@ namespace Tetherwire
 
         // States the tray reacts to.
         public const string Waiting = "Waiting for iPhone", Retrying = "Retrying in ",
-                            TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
+                            TrustComputer = "Trust this computer", UnlockPhone = "Unlock your iPhone",
                             TurnOnHotspot = "Turn on Personal Hotspot", DriverRequired = "Driver required";
         const string Connected = "Connected", Enabling = "Enabling USB tethering", Connecting = "Connecting to iPhone",
                      Unavailable = "iPhone connected, hotspot unavailable",

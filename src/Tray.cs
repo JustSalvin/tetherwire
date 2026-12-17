@@ -316,7 +316,7 @@ namespace Tetherwire
         void ShowSpeed(string s)
         {
             var padded = new StringBuilder(s);
-            while (Measure(padded.ToString()) < SpeedWidth)
+            for (int i = 0; i < 40 && Measure(padded.ToString()) < SpeedWidth; i++) // Bounded, whatever the font
                 padded.Append(' ');
             menu.SetText(speed, padded.ToString());
         }
@@ -372,7 +372,7 @@ namespace Tetherwire
                 ui.BeginInvoke(new Action(AskDriver)); // After this refresh returns
             }
             else if (s != asked && d.Length > 0 &&
-                     (s == DeviceMonitor.TrustComputer || s == DeviceMonitor.Unlock || s == DeviceMonitor.TurnOnHotspot))
+                     (s == DeviceMonitor.TrustComputer || s == DeviceMonitor.UnlockPhone || s == DeviceMonitor.TurnOnHotspot))
             {
                 icon.ShowBalloonTip(10000, s, d, ToolTipIcon.Info);
                 asked = s;
@@ -490,7 +490,8 @@ namespace Tetherwire
             {
                 if (!monitor.WaitForIdle())
                     throw new TimeoutException("The connection is still closing. Try again shortly.");
-                string report = Setup.RemoveDriver();
+                string restore = monitor.Status.Item2; // Disable restored Apple's USB settings; a failure says so
+                string report = Setup.RemoveDriver() + (restore.Length > 0 ? restore + "\n" : "");
                 MessageBox.Show(report + "\nReconnect your iPhone. Tethering is now disabled in this app.",
                                 App.Title);
             }

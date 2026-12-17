@@ -181,7 +181,7 @@ namespace Tetherwire
                 if (input == 0 || output == 0 || OutputPacketSize < 8)
                     throw new InvalidDataException("Missing bulk endpoints");
                 Check(UsbK_GetCurrentAlternateSetting(h, out prev), "Reading the USB alternate setting");
-                Timeout(0, 2000);
+                SetTimeout(0, 2000);
             }
             catch
             {
@@ -189,7 +189,7 @@ namespace Tetherwire
                 throw;
             }
         }
-        void Timeout(byte pipe, uint ms)
+        void SetTimeout(byte pipe, uint ms)
         {
             Check(UsbK_SetPipePolicy(h, pipe, 3, 4, ref ms), "Setting timeout");
         }
@@ -198,7 +198,7 @@ namespace Tetherwire
         // read that is receiving an NCM block, and the rest of the block then arrives as a broken one.
         public void DisableReadTimeout()
         {
-            Timeout(input, 0);
+            SetTimeout(input, 0);
         }
 
         // Parallel writes prevent the USB transmit queue from limiting the rate of TCP acknowledgements.
@@ -268,8 +268,8 @@ namespace Tetherwire
                 Check(UsbK_SetCurrentAlternateSetting(h, 1), "Selecting the USB alternate setting");
                 switched = true;
             }
-            Timeout(input, 650);
-            Timeout(output, 1500);
+            SetTimeout(input, 650);
+            SetTimeout(output, 1500);
         }
 
         public void Send(byte[] packet)
@@ -329,7 +329,7 @@ namespace Tetherwire
         }
 
         // Cancel queued requests as well as the current transfer to avoid waiting for every timeout. CancelIoEx
-        // cancels the I/O of both directions: for a stop only.
+        // cancels the I/O of both directions: only for a stop or when the device is closing.
         public void Abort(bool read)
         {
             if (!UsbK_AbortPipe(h, read ? input : output))

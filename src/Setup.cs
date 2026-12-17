@@ -197,7 +197,7 @@ namespace Tetherwire
             return reboot;
         }
 
-        // Remove the network driver and restore saved USB settings.
+        // Remove the network driver (Disable has already restored Apple's USB settings).
         public static string RemoveDriver()
         {
             // This app's packages in the driver store: published INFs identical to the embedded one, whether or not
@@ -285,15 +285,20 @@ namespace Tetherwire
         // Only the extracted package: a marker of a certificate that could not be removed stays for a later removal.
         static void DeleteDriverFiles(StringBuilder report)
         {
-            try
+            string dir = Path.Combine(Folder, "driver");
+            if (!Directory.Exists(dir)) // Never installed from this PC
+                return;
+            foreach (string f in DriverFiles)
             {
-                string dir = Path.Combine(Folder, "driver");
-                foreach (string f in DriverFiles)
-                    File.Delete(Path.Combine(dir, f.Replace('/', '\\')));
-            }
-            catch (Exception e)
-            {
-                report.AppendLine("Could not delete the driver files: " + Log.Describe(e));
+                string path = Path.Combine(dir, f.Replace('/', '\\'));
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (Exception e) // Try the others
+                {
+                    report.AppendLine("Could not delete " + path + ": " + Log.Describe(e));
+                }
             }
         }
 
