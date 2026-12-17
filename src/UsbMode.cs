@@ -6,15 +6,17 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Select the zero-based USB configuration containing Apple's network interface.
     static class UsbMode
     {
         const string ParentPrefix = @"USB\VID_05AC&PID_12A8\";
         const string ValueName = "OriginalConfigurationValue";
-        const string AppleFilter = "AppleLowerFilter", SavedFilters = "iPhoneUSBLowerFilters",
-                     SavedValue = "iPhoneUSBConfigurationValue";
+        // The saved values keep the name from before the rename, so settings saved by an earlier version stay
+        // restorable.
+        const string AppleFilter = "AppleLowerFilter", SavedFilters = App.OldName + "LowerFilters",
+                     SavedValue = App.OldName + "ConfigurationValue";
         static readonly Guid HubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]

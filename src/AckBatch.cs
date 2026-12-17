@@ -1,6 +1,6 @@
 using System;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Keep only the latest cumulative ACK per flow among packets already waiting in Wintun.
     sealed class AckBatch

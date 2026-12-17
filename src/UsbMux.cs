@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // WinUSB transport for the usbmux interface (255/254/2).
     sealed class WinUsb : IDisposable
@@ -589,8 +589,8 @@ namespace IPhoneUsb
         {
             var q = new Dictionary<string, object>();
             q["MessageType"] = type;
-            q["ProgName"] = "iPhoneUSB";
-            q["ClientVersionString"] = "iPhoneUSB";
+            q["ProgName"] = App.Title;
+            q["ClientVersionString"] = App.Title;
             return q;
         }
 

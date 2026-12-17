@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // IPv4 tunnel backed by the verified Wintun library.
     sealed class Tunnel : IDisposable
@@ -143,7 +143,7 @@ namespace IPhoneUsb
                 {
                 }
                 Guid id = Identity;
-                IntPtr a = CreateWithGuid("iPhone USB", "iPhoneUSB", ref id);
+                IntPtr a = CreateWithGuid(App.Title, App.Title, ref id);
                 if (a != IntPtr.Zero)
                 {
                     if (attempt > 0)
@@ -152,7 +152,7 @@ namespace IPhoneUsb
                 }
                 err = Marshal.GetLastWin32Error();
                 Log.Write("Network adapter creation failed (error " + err + "), attempt " + (attempt + 1));
-                a = WintunOpenAdapter("iPhone USB");
+                a = WintunOpenAdapter(App.Title);
                 if (a != IntPtr.Zero)
                 {
                     Log.Write("Reusing existing adapter.");
@@ -164,7 +164,7 @@ namespace IPhoneUsb
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
             Log.Write("Using a temporary adapter GUID.");
-            return Handle(CreateRandom("iPhone USB", "iPhoneUSB", IntPtr.Zero), "Creating network adapter");
+            return Handle(CreateRandom(App.Title, App.Title, IntPtr.Zero), "Creating network adapter");
         }
 
         // configure runs once the adapter exists, before it gets the leased address.
@@ -201,7 +201,7 @@ namespace IPhoneUsb
             }
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
-            throw new IOException("Windows did not activate the address on iPhone USB.");
+            throw new IOException("Windows did not activate the address on Tetherwire.");
         }
 
         public void RenewAddress(int seconds)

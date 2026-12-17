@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Track IP flows initiated by this PC. UDP replies can come from any peer on an active local port.
     sealed class PacketFilter

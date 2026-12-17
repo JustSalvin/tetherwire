@@ -5,7 +5,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Configure the virtual interface through Windows IP Helper. Session routes expire if the app stops.
     static class Routes
@@ -118,10 +118,10 @@ namespace IPhoneUsb
         public static void Configure(Tunnel tun)
         {
             if (tun.Index == 0 || tun.Luid == 0)
-                throw new IOException("Invalid iPhone USB adapter.");
+                throw new IOException("Invalid Tetherwire adapter.");
             IpIf r = Get(tun.Index);
             if (r.Luid != tun.Luid || r.DisableDefault != 0 || r.Forward != 0)
-                throw new IOException("Unexpected iPhone USB adapter configuration.");
+                throw new IOException("Unexpected Tetherwire adapter configuration.");
             r.Automatic = 0;
             r.Metric = 1;
             r.Site = 0;
@@ -129,7 +129,7 @@ namespace IPhoneUsb
             // The iPhone assigns the only address on this point-to-point link, so duplicate address
             // detection only delays the address by seconds.
             r.DadTransmits = 0;
-            Check(SetIpInterfaceEntry(ref r), "Configuring iPhone USB adapter");
+            Check(SetIpInterfaceEntry(ref r), "Configuring Tetherwire adapter");
             r = Get(tun.Index);
             if (r.Luid != tun.Luid || r.Mtu != 1500 || r.Metric != 1 || r.Automatic != 0 || r.DadTransmits != 0)
                 throw new IOException("Windows did not apply the requested metric or MTU.");
@@ -140,7 +140,7 @@ namespace IPhoneUsb
             {
                 v6.Mtu = 1500;
                 if (SetIpInterfaceEntry(ref v6) != 0)
-                    Log.Write("Could not set the IPv6 MTU of the iPhone USB adapter");
+                    Log.Write("Could not set the IPv6 MTU of the Tetherwire adapter");
             }
         }
 
@@ -149,7 +149,7 @@ namespace IPhoneUsb
             ulong luid = tun.Luid;
             Guid id;
             if (luid == 0 || Get(tun.Index).Luid != luid)
-                throw new IOException("Invalid iPhone USB adapter.");
+                throw new IOException("Invalid Tetherwire adapter.");
             Check(ConvertInterfaceLuidToGuid(ref luid, out id), "Adapter GUID");
             try
             {
@@ -179,7 +179,7 @@ namespace IPhoneUsb
                 }
                 catch (Exception e)
                 {
-                    Log.Write("Could not create an IPv6 route on iPhone USB: " + DeviceMonitor.Describe(e));
+                    Log.Write("Could not create an IPv6 route on Tetherwire: " + DeviceMonitor.Describe(e));
                     return null;
                 }
             }

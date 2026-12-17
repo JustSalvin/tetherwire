@@ -1,8 +1,8 @@
-# iPhone USB
+# Tetherwire
 
-A small Windows tray app for using an iPhone's Personal Hotspot over USB. It reads
-network frames through libusbK and passes IPv4 packets to Windows through a
-Wintun adapter. It can help when the Apple USB Ethernet driver limits throughput.
+Tetherwire is a small Windows tray app for using an iPhone's Personal Hotspot over USB.
+It reads network frames through libusbK and passes IPv4 packets to Windows through a
+Wintun adapter named Tetherwire. It can help when the Apple USB Ethernet driver limits throughput.
 Actual speed depends on the phone, cellular network and USB connection.
 
 > **Before you run it**
@@ -25,7 +25,7 @@ Actual speed depends on the phone, cellular network and USB connection.
 1. Extract the Windows package or [build from source](#build-from-source).
 2. On the iPhone, turn on **Settings → Personal Hotspot → Allow Others to Join**.
    Connect the phone by USB and keep it unlocked.
-3. Run `iPhoneUSB.exe` and approve the Windows administrator prompt. Look for
+3. Run `Tetherwire.exe` and approve the Windows administrator prompt. Look for
    the icon in the system tray, including the hidden icons menu.
 4. If prompted, review the driver changes before accepting. Tap **Trust** on
    the iPhone and enter its passcode if requested. Reconnect the cable if the
@@ -43,8 +43,8 @@ the app. Both **Disable** and **Exit** leave the libusbK driver installed.
 | USB driver | The installer binds libusbK to network interface 2. It trusts the bundled Zadig catalog certificate in the local machine's Root and Trusted Publishers stores. The [third-party notes](THIRD_PARTY.md) include its thumbprint. |
 | USB configuration | If the iPhone network interface is missing, the app may switch the USB configuration and suspend Apple's filter on the iPhone device. If Apple Mobile Device Service is not running or cannot see the iPhone, the app may suspend Apple's filters on the pairing interface. It saves the previous settings and restores them on Disable, Exit and the next start. Reconnecting the cable applies the restored settings. |
 | Network | During a session the app adds a low-metric default route and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. |
-| Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\iPhoneUSB` and registers an elevated scheduled task named `iPhoneUSB`. Toggle it off to remove the task. |
-| Local files | Native components are extracted to `%ProgramFiles%\iPhoneUSB` as needed. New pairing records are stored in `%ProgramData%\iPhoneUSB\pairing`. Windows DPAPI protects the host private key. |
+| Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\Tetherwire` and registers an elevated scheduled task named `Tetherwire`. Toggle it off to remove the task. |
+| Local files | Native components are extracted to `%ProgramFiles%\Tetherwire` as needed. New pairing records are stored in `%ProgramData%\Tetherwire\pairing`. Windows DPAPI protects the host private key. |
 
 The tunnel carries public IPv4 traffic. It rejects private destinations and
 tracks connections initiated by the PC. When possible, it also installs an IPv6
@@ -59,6 +59,24 @@ reports what it removed. It only removes certificate entries it recorded adding.
 Unplug and reconnect the phone so Windows can bind the Apple driver if available.
 This keeps pairing records and logs on the PC.
 
+## Upgrading from iPhone USB
+
+Tetherwire was called iPhone USB before. On its first start it takes over from
+that version without moving or deleting anything:
+
+- It reads pairing records where the old version left them, under
+  `%ProgramData%\iPhoneUSB`, so the iPhone does not ask to trust the PC again.
+- If **Start at sign-in** was on, it replaces the `iPhoneUSB` scheduled task with
+  its own `Tetherwire` task.
+- It does not start while the old version is running.
+- It still restores the Apple USB settings saved by the old version. **Remove
+  iPhone driver...** also removes the certificate entries the old version
+  recorded adding in `%ProgramFiles%\iPhoneUSB\driver`.
+
+Keep `%ProgramFiles%\iPhoneUSB` until you remove the driver, and keep
+`%ProgramData%\iPhoneUSB` while you need its pairing records. The old log folder
+`%LOCALAPPDATA%\iPhoneUSB` is no longer used.
+
 ## Troubleshooting
 
 - **Missing driver** — Open the tray menu and choose **Install iPhone driver...**
@@ -69,7 +87,7 @@ This keeps pairing records and logs on the PC.
 - **Apple Devices cannot see the iPhone** — Make sure Apple Mobile Device Service
   is running. Otherwise choose **Disable**, then reconnect the cable. To use Apple's USB networking again, follow the removal steps above.
 - **Still stuck** — Choose **Options → Open log**. The log lives at
-  `%LOCALAPPDATA%\iPhoneUSB\iPhoneUSB.log`. Redact device IDs and personal
+  `%LOCALAPPDATA%\Tetherwire\Tetherwire.log`. Redact device IDs and personal
   paths before sharing excerpts. Never upload pairing records.
 
 ## Build from source
@@ -85,7 +103,7 @@ On Linux or WSL, run `sh build.sh` with Docker, `curl`, `sha256sum` and Python 3
 The first build downloads the .NET Framework 4.8 reference assemblies from
 NuGet, verifies the archive's SHA-256 digest and uses the `mono:6.12` image.
 
-Both scripts read `build.rsp` and produce `bin/iPhoneUSB.exe` for Windows x64.
+Both scripts read `build.rsp` and produce `bin/Tetherwire.exe` for Windows x64.
 Building the application runs no driver installer and changes no network settings.
 
 Run `.\build.cmd test` on Windows to check TCP acknowledgements, USB frame parsing,

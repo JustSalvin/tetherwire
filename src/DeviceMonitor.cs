@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // One worker owns the device from detection through disconnect and retry.
     sealed class DeviceMonitor

@@ -11,13 +11,15 @@ using System.Security.Principal;
 using System.Text;
 using System.Windows.Forms;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Extract embedded dependencies to an administrator-controlled directory on demand.
     static class Setup
     {
         public static readonly string Folder =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "iPhoneUSB");
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), App.Title);
+        static readonly string OldFolder =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), App.OldName);
 
         // SHA-256 of the official Wintun 0.14.1 x64 binary.
         const string WintunPin = "E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE";
@@ -232,17 +234,18 @@ namespace IPhoneUsb
             return report.ToString();
         }
 
-        static string TrustMarker(StoreName name)
+        static string TrustMarker(StoreName name, string folder = null)
         {
-            return Path.Combine(Folder, "driver", DriverCertificate + "." + name + ".installed");
+            return Path.Combine(folder ?? Folder, "driver", DriverCertificate + "." + name + ".installed");
         }
 
         static void RemoveOwnedCertificates(IEnumerable<StoreName> stores, StringBuilder report)
         {
             foreach (var name in stores)
             {
-                string marker = TrustMarker(name);
-                if (!File.Exists(marker))
+                // A certificate trusted by a version from before the rename has its marker in the old folder.
+                string marker = TrustMarker(name), old = TrustMarker(name, OldFolder);
+                if (!File.Exists(marker) && !File.Exists(old))
                     continue;
                 var store = new X509Store(name, StoreLocation.LocalMachine);
                 try
@@ -254,7 +257,9 @@ namespace IPhoneUsb
                         store.Remove(c);
                         report.AppendLine("Removed certificate from " + name + ".");
                     }
-                    File.Delete(marker);
+                    foreach (string m in new[] { marker, old })
+                        if (File.Exists(m))
+                            File.Delete(m);
                 }
                 finally
                 {
@@ -305,7 +310,7 @@ namespace IPhoneUsb
         }
 
         // An optional per-user task runs the protected copy at sign-in.
-        const string TaskName = "iPhoneUSB";
+        const string TaskName = App.Title;
         static dynamic Scheduler()
         {
             dynamic s = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
@@ -329,7 +334,7 @@ namespace IPhoneUsb
         public static void EnableAutostart()
         {
             PrepareFolder(Folder);
-            string target = Path.Combine(Folder, "iPhoneUSB.exe");
+            string target = Path.Combine(Folder, App.Title + ".exe");
             string self = Application.ExecutablePath;
             if (!String.Equals(Path.GetFullPath(self), Path.GetFullPath(target),
                                StringComparison.OrdinalIgnoreCase))
@@ -338,7 +343,7 @@ namespace IPhoneUsb
             dynamic scheduler = Scheduler();
             dynamic root = scheduler.GetFolder(@"\");
             dynamic def = scheduler.NewTask(0);
-            def.RegistrationInfo.Description = "iPhone USB tethering at sign-in";
+            def.RegistrationInfo.Description = App.Title + ": iPhone USB tethering at sign-in";
             def.Principal.UserId = sid;
             def.Principal.LogonType = 3;
             def.Principal.RunLevel = 1;
@@ -360,6 +365,37 @@ namespace IPhoneUsb
             Log.Write("Start at sign-in enabled");
         }
 
+        // Before the rename the task was named iPhoneUSB and ran %ProgramFiles%\iPhoneUSB\iPhoneUSB.exe. Replace
+        // it with this version's task, so sign-in no longer starts the old copy. Other tasks stay untouched.
+        public static void MigrateAutostart()
+        {
+            dynamic root, old;
+            try
+            {
+                root = Scheduler().GetFolder(@"\");
+                old = root.GetTask(App.OldName);
+            }
+            catch (Exception)
+            {
+                return; // No task from before the rename
+            }
+            try
+            {
+                dynamic actions = old.Definition.Actions;
+                if (actions.Count != 1 || !String.Equals((string)actions[1].Path,
+                                                         Path.Combine(OldFolder, App.OldName + ".exe"),
+                                                         StringComparison.OrdinalIgnoreCase))
+                    return;
+                EnableAutostart();
+                root.DeleteTask(App.OldName, 0);
+                Log.Write("Moved start at sign-in from the task of the previous version");
+            }
+            catch (Exception e)
+            {
+                Log.Write("Could not move start at sign-in from the previous version: " + DeviceMonitor.Describe(e));
+            }
+        }
+
         public static void DisableAutostart()
         {
             Scheduler().GetFolder(@"\").DeleteTask(TaskName, 0);
@@ -373,7 +409,7 @@ namespace IPhoneUsb
         static readonly object gate = new object();
         public static readonly string Path =
             System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                   "iPhoneUSB", "iPhoneUSB.log");
+                                   App.Title, App.Title + ".log");
         public static void Write(string text)
         {
             try

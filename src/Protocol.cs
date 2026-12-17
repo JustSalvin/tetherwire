@@ -5,7 +5,7 @@ using System.IO;
 using System.Net;
 using System.Security.Cryptography;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // iOS NTB16 blocks contain one Ethernet frame per NDP entry.
     static class Ncm

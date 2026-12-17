@@ -3,8 +3,8 @@
 -platform:x64
 -optimize+
 -warnaserror+
--out:bin/iPhoneUSB.exe
--win32manifest:src/iPhoneUSB.manifest
+-out:bin/Tetherwire.exe
+-win32manifest:src/Tetherwire.manifest
 -resource:vendor/wintun/wintun.dll,wintun.dll
 -resource:vendor/driver/appleusbethernet_(interface_2).inf,driver/appleusbethernet_(interface_2).inf
 -resource:vendor/driver/AppleUSBEthernet_(Interface_2).cat,driver/AppleUSBEthernet_(Interface_2).cat

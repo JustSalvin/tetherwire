@@ -11,7 +11,7 @@ using System.Text;
 using System.Xml;
 using Microsoft.Win32;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Open a short lockdown session to activate tethering on an already trusted device.
     static class Pairing
@@ -26,7 +26,8 @@ namespace IPhoneUsb
         static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n,
                                                         uint flags);
 
-        const string SavedFilters = "iPhoneUSBUpperFilters";
+        // Named as before the rename, so filters saved by an earlier version stay restorable.
+        const string SavedFilters = App.OldName + "UpperFilters";
 
         // Preserve unrelated filters and save the original order before restarting WinUSB.
         static bool RemoveAppleFilters(string id)
@@ -160,7 +161,7 @@ namespace IPhoneUsb
         static Dictionary<string, object> Req(string name)
         {
             var d = new Dictionary<string, object>();
-            d["Label"] = "iPhoneUSB";
+            d["Label"] = App.Title;
             d["Request"] = name;
             return d;
         }

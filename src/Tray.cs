@@ -8,11 +8,13 @@ using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     static class App
     {
-        public const string Title = "iPhone USB";
+        public const string Title = "Tetherwire";
+        // Before the rename: the single-instance mutex, the folders and the sign-in task used this name.
+        public const string OldName = "iPhoneUSB";
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetDefaultDllDirectories(uint flags);
 
@@ -29,18 +31,21 @@ namespace IPhoneUsb
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
                          .IsInRole(WindowsBuiltInRole.Administrator))
-                    throw new InvalidOperationException("Run iPhone USB as administrator.");
-                bool first;
-                using (var guard = new Mutex(false, @"Global\iPhoneUSB-Portable", out first))
+                    throw new InvalidOperationException("Run " + Title + " as administrator.");
+                bool first, noOld;
+                // Never run next to a copy from before the rename either: both would drive the same phone.
+                using (var guard = new Mutex(false, @"Global\" + Title, out first))
+                using (var old = new Mutex(false, @"Global\" + OldName + "-Portable", out noOld))
                 {
-                    if (!first)
+                    if (!first || !noOld)
                     {
                         if (!login)
-                            MessageBox.Show(
-                                "iPhone USB is already running. Look for its icon in the system tray.",
-                                Title);
+                            MessageBox.Show(first ? "The previous version (iPhone USB) is running. Exit it first."
+                                                  : Title + " is already running. Look for its icon in the system tray.",
+                                            Title);
                         return;
                     }
+                    Setup.MigrateAutostart();
                     Tunnel.CheckLayout();
                     using (var tray = new Tray())
                         Application.Run(tray);
@@ -290,7 +295,7 @@ namespace IPhoneUsb
         bool AskDriver(Target t)
         {
             bool yes = (bool)ui.Invoke(new Func<bool>(delegate {
-                return OnTop("iPhone USB needs the libusbK driver on the network interface. This is a " +
+                return OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
                              "one-time installation on this PC.\n\n" +
                                  "Windows will make these changes.\n" +
                                  "- Trust the driver certificate created by Zadig in the machine-wide Root " +
@@ -356,8 +361,8 @@ namespace IPhoneUsb
         void RemoveDriver()
         {
             if (MessageBox.Show(
-                    "Remove the iPhone USB driver and the trust entries added by this version?\n\n" +
-                        "This disconnects iPhone USB. When you reconnect, Windows can use the Apple driver " +
+                    "Remove the " + App.Title + " driver and the trust entries added by this version?\n\n" +
+                        "This disconnects " + App.Title + ". When you reconnect, Windows can use the Apple driver " +
                         "if available.",
                     App.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes)

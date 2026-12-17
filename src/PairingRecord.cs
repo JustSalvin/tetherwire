@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // Pairing credentials and certificates for one iPhone.
     sealed class PairingRecord
@@ -13,8 +13,9 @@ namespace IPhoneUsb
         // Only administrators and SYSTEM can access machine-wide records.
         static readonly string Folder =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                         "iPhoneUSB", "pairing");
-        // Keep earlier installations readable without moving or deleting credentials.
+                         App.Title, "pairing");
+        // Records of earlier versions stay readable where they are, without moving or deleting credentials:
+        // the folder from before the rename, and the older Italian one.
         const string LegacyDirectory = "autorizzazioni";
         DataProtectionScope scope = DataProtectionScope.LocalMachine;
         static void PrepareFolder()
@@ -58,16 +59,16 @@ namespace IPhoneUsb
 
         public static PairingRecord Load(string udid)
         {
-            string path = PathOf(udid);
+            string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                   file = udid + ".plist";
             var r = new PairingRecord { Udid = udid };
-            if (!File.Exists(path))
-                path =
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                                 "iPhoneUSB", LegacyDirectory, udid + ".plist");
-            if (!File.Exists(path))
+            string path = Array.Find(new[] { PathOf(udid), Path.Combine(common, App.OldName, "pairing", file),
+                                             Path.Combine(common, App.OldName, LegacyDirectory, file) },
+                                     File.Exists);
+            if (path == null)
             {
                 path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                    "iPhoneUSB", LegacyDirectory, udid + ".plist");
+                                    App.OldName, LegacyDirectory, file);
                 if (!File.Exists(path))
                     return null;
                 r.scope = DataProtectionScope.CurrentUser;

@@ -7,7 +7,7 @@ using System.Threading;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     // iPhone USB Ethernet is interface 2 of device 05AC:12A8.
     sealed class Target

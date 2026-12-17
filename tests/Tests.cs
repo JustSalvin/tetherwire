@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
-using IPhoneUsb;
+using Tetherwire;
 using Microsoft.Win32;
 
 // Offline checks. This entry point never starts the tray or opens a device.
@@ -571,7 +571,7 @@ static class Tests
     // A failing device keeps its backup and does not stop the others.
     static void IndependentRestore()
     {
-        const string path = @"Software\iPhoneUSB-tests";
+        const string path = @"Software\Tetherwire-tests";
         Registry.CurrentUser.DeleteSubKeyTree(path, false);
         try
         {

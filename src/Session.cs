@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 
-namespace IPhoneUsb
+namespace Tetherwire
 {
     static class SessionStop
     {
