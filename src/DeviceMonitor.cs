@@ -14,7 +14,7 @@ namespace IPhoneUsb
         readonly Thread worker;
         readonly Func<Target, bool> askDriver;
         readonly Action changed;
-        volatile bool enabled = true, quit, driverRequested, watchDevices;
+        volatile bool enabled = true, quit, driverRequested, watchDevices, sleeping;
         volatile Session current;
         volatile string state = "Starting", detail = "";
         volatile bool needsDriver;
@@ -62,6 +62,21 @@ namespace IPhoneUsb
                 enabled = on;
                 revision++;
                 SessionStop.Stop = true;
+                wake.Set();
+            }
+        }
+
+        // End the session before the PC sleeps and start a fresh one when it wakes up.
+        public void SetSleeping(bool on)
+        {
+            lock (sync)
+            {
+                if (sleeping == on)
+                    return;
+                sleeping = on;
+                revision++;
+                if (on)
+                    SessionStop.Stop = true;
                 wake.Set();
             }
         }
@@ -136,11 +151,19 @@ namespace IPhoneUsb
                     if (quit)
                         return;
                     rev = revision;
-                    active = enabled;
+                    active = enabled && !sleeping;
                     if (active)
                         SessionStop.Stop = false;
                     else
                         wake.Reset();
+                }
+                if (!active && enabled)
+                {
+                    // Asleep: keep the USB settings and wait for the PC to wake up.
+                    watchDevices = false;
+                    Show("Paused", "The connection resumes when the PC wakes up.");
+                    wake.WaitOne();
+                    continue;
                 }
                 if (!active)
                 {
@@ -166,11 +189,12 @@ namespace IPhoneUsb
                     continue;
                 }
                 int delay = 2;
+                Target t = null;
                 try
                 {
                     watchDevices = true;
                     bool present;
-                    var t = Target.Find(out present);
+                    t = Target.Find(out present);
                     if (t == null)
                     {
                         needsDriver = false;
@@ -307,9 +331,20 @@ namespace IPhoneUsb
                     {
                         if (!quit && rev == revision)
                         {
-                            delay = Math.Min(30, 2 << Math.Min(4, errors++));
-                            Show("Retrying in " + delay + " s", Describe(e));
-                            Log.Write("Error: " + Describe(e));
+                            bool online = current != null;
+                            if (online || (t != null && !UsbMode.IsPresent(t.Id)))
+                            {
+                                // Unplugging the cable or sleeping ends a working session with a USB error,
+                                // often before Windows removes the device. Reconnect at once.
+                                Log.Write(online ? "Connection lost: " + Describe(e) : "iPhone disconnected");
+                                delay = 1;
+                            }
+                            else
+                            {
+                                delay = Math.Min(30, 2 << Math.Min(4, errors++));
+                                Show("Retrying in " + delay + " s", Describe(e));
+                                Log.Write("Error: " + Describe(e));
+                            }
                         }
                     }
                 }

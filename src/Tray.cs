@@ -58,9 +58,19 @@ namespace IPhoneUsb
     sealed class DeviceWindow : Form
     {
         public event Action DevicesChanged;
+        public event Action<bool> Sleeping;
         protected override void WndProc(ref Message message)
         {
             const int WM_DEVICECHANGE = 0x0219, DBT_DEVNODES_CHANGED = 7;
+            // SystemEvents.PowerModeChanged misses PBT_APMRESUMEAUTOMATIC, the one sent on every resume.
+            const int WM_POWERBROADCAST = 0x0218, PBT_APMSUSPEND = 4, PBT_APMRESUMEAUTOMATIC = 0x12;
+            if (message.Msg == WM_POWERBROADCAST && Sleeping != null)
+            {
+                if (message.WParam == new IntPtr(PBT_APMSUSPEND))
+                    Sleeping(true);
+                else if (message.WParam == new IntPtr(PBT_APMRESUMEAUTOMATIC))
+                    Sleeping(false);
+            }
             if (message.Msg == WM_DEVICECHANGE && message.WParam == new IntPtr(DBT_DEVNODES_CHANGED))
             {
                 if (DevicesChanged != null)
@@ -93,6 +103,7 @@ namespace IPhoneUsb
             IntPtr handle = ui.Handle; // Create the window before the worker can invoke UI callbacks.
             monitor = new DeviceMonitor(AskDriver, StateChanged);
             ui.DevicesChanged += monitor.DeviceChanged;
+            ui.Sleeping += monitor.SetSleeping;
             status = new ToolStripMenuItem("Starting") { Enabled = false };
             status.Font = new Font(status.Font, FontStyle.Bold);
             detail = new ToolStripMenuItem("") { Enabled = false };
