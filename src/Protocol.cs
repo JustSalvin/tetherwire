@@ -292,7 +292,16 @@ namespace Tetherwire
                     int n = usb.Read(rx);
                     if (!Ncm.Tagged(rx, n))
                         continue;
-                    foreach (var f in Ncm.Split(rx, n, frames))
+                    try
+                    {
+                        Ncm.Split(rx, n, frames);
+                    }
+                    catch (InvalidDataException e)
+                    {
+                        Log.Write("DHCP skipped an invalid USB block: " + e.Message);
+                        continue;
+                    }
+                    foreach (var f in frames)
                     {
                         if (type == 5 && Check(f, mac, id, 6))
                             throw new IOException("The iPhone rejected the address (DHCPNAK).");

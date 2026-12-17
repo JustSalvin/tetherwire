@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
@@ -74,6 +75,54 @@ namespace Tetherwire
                 }
             }
             File.WriteAllBytes(path, data);
+        }
+
+        // %ProgramData%\Tetherwire holds pairing records and logs. Standard users can create folders in
+        // %ProgramData%, so the app takes over any folder it finds there: Administrators own it, only
+        // Administrators and SYSTEM can change it, and a link to another folder is refused.
+        public static readonly string DataFolder =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), App.Title);
+
+        public static string PrepareDataFolder(string name, bool usersRead)
+        {
+            string dir = Path.Combine(DataFolder, name);
+            Secure(DataFolder, false);
+            Secure(dir, usersRead);
+            return dir;
+        }
+
+        internal static void Secure(string dir, bool usersRead)
+        {
+            var acl = new DirectorySecurity();
+            acl.SetAccessRuleProtection(true, false);
+            acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
+            foreach (var sid in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid,
+                                        WellKnownSidType.BuiltinUsersSid })
+                if (sid != WellKnownSidType.BuiltinUsersSid || usersRead)
+                    acl.AddAccessRule(new FileSystemAccessRule(
+                        new SecurityIdentifier(sid, null),
+                        sid == WellKnownSidType.BuiltinUsersSid ? FileSystemRights.ReadAndExecute
+                                                                : FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
+                        AccessControlType.Allow));
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(dir); // The link itself, even when its target is missing
+            }
+            catch (FileNotFoundException)
+            {
+                Directory.CreateDirectory(dir, acl);
+                return;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                Directory.CreateDirectory(dir, acl);
+                return;
+            }
+            if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
+                throw new IOException("Refusing to use " + dir + ": it is a link or a file.");
+            Directory.SetAccessControl(dir, acl);
         }
 
         static void PrepareFolder(string dir)
@@ -381,8 +430,11 @@ namespace Tetherwire
             }
             try
             {
+                // Only an enabled task of this user that runs the old copy: a task of another user stays
+                // theirs, and the single-instance mutexes keep the two versions apart.
                 dynamic actions = old.Definition.Actions;
-                if (actions.Count != 1 || !String.Equals((string)actions[1].Path,
+                if (!(bool)old.Enabled || !SameUser((string)old.Definition.Principal.UserId) ||
+                    actions.Count != 1 || !String.Equals((string)actions[1].Path,
                                                          Path.Combine(OldFolder, App.OldName + ".exe"),
                                                          StringComparison.OrdinalIgnoreCase))
                     return;
@@ -396,6 +448,21 @@ namespace Tetherwire
             }
         }
 
+        static bool SameUser(string account)
+        {
+            try
+            {
+                var sid = account.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase)
+                              ? new SecurityIdentifier(account)
+                              : (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
+                return sid == WindowsIdentity.GetCurrent().User;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         public static void DisableAutostart()
         {
             Scheduler().GetFolder(@"\").DeleteTask(TaskName, 0);
@@ -403,20 +470,28 @@ namespace Tetherwire
         }
     }
 
-    // Rotate the local diagnostic log. Never log packet contents.
+    // Rotate the local diagnostic log. Never log packet contents. The log lives in the protected data folder:
+    // in the user's profile, any program of that user could redirect the folder and make this elevated
+    // process delete or move other files when it rotates the log.
     static class Log
     {
         static readonly object gate = new object();
-        public static readonly string Path =
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                   App.Title, App.Title + ".log");
+        public static readonly string Path = System.IO.Path.Combine(Setup.DataFolder, "logs", App.Title + ".log");
+        static int folder; // 0 not prepared yet, 1 ready, -1 unusable
         public static void Write(string text)
         {
             try
             {
                 lock (gate)
                 {
-                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path));
+                    if (folder == 0)
+                    {
+                        folder = -1;
+                        Setup.PrepareDataFolder("logs", true);
+                        folder = 1;
+                    }
+                    if (folder < 0)
+                        return;
                     var info = new FileInfo(Path);
                     if (info.Exists && info.Length > 1000000)
                     {

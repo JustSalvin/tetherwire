@@ -44,7 +44,7 @@ the app. Both **Disable** and **Exit** leave the libusbK driver installed.
 | USB configuration | If the iPhone network interface is missing, the app may switch the USB configuration and suspend Apple's filter on the iPhone device. If Apple Mobile Device Service is not running or cannot see the iPhone, the app may suspend Apple's filters on the pairing interface. It saves the previous settings and restores them on Disable, Exit and the next start. Reconnecting the cable applies the restored settings. |
 | Network | During a session the app adds a low-metric default route and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. |
 | Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\Tetherwire` and registers an elevated scheduled task named `Tetherwire`. Toggle it off to remove the task. |
-| Local files | Native components are extracted to `%ProgramFiles%\Tetherwire` as needed. New pairing records are stored in `%ProgramData%\Tetherwire\pairing`. Windows DPAPI protects the host private key. |
+| Local files | Native components are extracted to `%ProgramFiles%\Tetherwire` as needed. Pairing records and logs are stored in `%ProgramData%\Tetherwire`, which only administrators can change. Windows DPAPI protects the host private key. |
 
 The tunnel carries public IPv4 traffic. It rejects private destinations and
 tracks connections initiated by the PC. When possible, it also installs an IPv6
@@ -66,8 +66,9 @@ that version without moving or deleting anything:
 
 - It reads pairing records where the old version left them, under
   `%ProgramData%\iPhoneUSB`, so the iPhone does not ask to trust the PC again.
-- If **Start at sign-in** was on, it replaces the `iPhoneUSB` scheduled task with
-  its own `Tetherwire` task.
+  Like its own records, it uses them only if an administrator wrote them.
+- If **Start at sign-in** was on for the same Windows user, it replaces the
+  `iPhoneUSB` scheduled task with its own `Tetherwire` task.
 - It does not start while the old version is running.
 - It still restores the Apple USB settings saved by the old version. **Remove
   iPhone driver...** also removes the certificate entries the old version
@@ -87,7 +88,7 @@ Keep `%ProgramFiles%\iPhoneUSB` until you remove the driver, and keep
 - **Apple Devices cannot see the iPhone** — Make sure Apple Mobile Device Service
   is running. Otherwise choose **Disable**, then reconnect the cable. To use Apple's USB networking again, follow the removal steps above.
 - **Still stuck** — Choose **Options → Open log**. The log lives at
-  `%LOCALAPPDATA%\Tetherwire\Tetherwire.log`. Redact device IDs and personal
+  `%ProgramData%\Tetherwire\logs\Tetherwire.log`. Redact device IDs and personal
   paths before sharing excerpts. Never upload pairing records.
 
 ## Build from source

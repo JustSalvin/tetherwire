@@ -8,6 +8,11 @@ using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 
+// Platform calls load DLLs from System32 only, never from the folder holding the executable (Downloads, for
+// example), which the elevated process would otherwise try first. Wintun is loaded from its verified path
+// before any call, and Windows reuses that module by name.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Tetherwire
 {
     static class App

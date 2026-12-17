@@ -60,7 +60,10 @@ namespace Tetherwire
                 if (enabled == on)
                     return;
                 if (on)
+                {
                     idle.Reset();
+                    sleeping = false; // A way out if Windows never sent the resume notice
+                }
                 enabled = on;
                 revision++;
                 SessionStop.Stop = true;

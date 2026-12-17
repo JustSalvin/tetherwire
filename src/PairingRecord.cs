@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 
 namespace Tetherwire
@@ -11,30 +13,30 @@ namespace Tetherwire
     sealed class PairingRecord
     {
         // Only administrators and SYSTEM can access machine-wide records.
-        static readonly string Folder =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                         App.Title, "pairing");
+        static readonly string Folder = Path.Combine(Setup.DataFolder, "pairing");
         // Records of earlier versions stay readable where they are, without moving or deleting credentials:
         // the folder from before the rename, and the older Italian one.
         const string LegacyDirectory = "autorizzazioni";
         DataProtectionScope scope = DataProtectionScope.LocalMachine;
-        static void PrepareFolder()
+        static readonly SecurityIdentifier Administrators =
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        // Standard users can create folders in %ProgramData%: use a record there only if an administrator or
+        // SYSTEM owns it. Save sets the owner, whatever the Windows default owner policy.
+        internal static bool WrittenByAdmin(string path)
         {
-            var acl = new System.Security.AccessControl.DirectorySecurity();
-            acl.SetAccessRuleProtection(true, false);
-            foreach (var sid in new[] { System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid,
-                                        System.Security.Principal.WellKnownSidType.LocalSystemSid })
-                acl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
-                    new System.Security.Principal.SecurityIdentifier(sid, null),
-                    System.Security.AccessControl.FileSystemRights.FullControl,
-                    System.Security.AccessControl.InheritanceFlags.ContainerInherit |
-                        System.Security.AccessControl.InheritanceFlags.ObjectInherit,
-                    System.Security.AccessControl.PropagationFlags.None,
-                    System.Security.AccessControl.AccessControlType.Allow));
-            if (!Directory.Exists(Folder))
-                Directory.CreateDirectory(Folder, acl);
-            else
-                Directory.SetAccessControl(Folder, acl);
+            try
+            {
+                if (!File.Exists(path))
+                    return false;
+                var owner = File.GetAccessControl(path, AccessControlSections.Owner)
+                                .GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+                return owner != null && (owner == Administrators || owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
+            }
+            catch (Exception)
+            {
+                return false; // Unreadable: pair again rather than fail every attempt
+            }
         }
 
         static readonly X500DistinguishedName Empty = new X500DistinguishedName(new byte[] { 0x30, 0 });
@@ -64,7 +66,7 @@ namespace Tetherwire
             var r = new PairingRecord { Udid = udid };
             string path = Array.Find(new[] { PathOf(udid), Path.Combine(common, App.OldName, "pairing", file),
                                              Path.Combine(common, App.OldName, LegacyDirectory, file) },
-                                     File.Exists);
+                                     WrittenByAdmin);
             if (path == null)
             {
                 path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -85,6 +87,9 @@ namespace Tetherwire
                 object bag;
                 if (d.TryGetValue("EscrowBag", out bag))
                     r.Escrow = bag as byte[];
+                // A host key this PC or user can no longer decrypt makes the record useless: pair again.
+                byte[] key = ProtectedData.Unprotect(r.identity, null, r.scope);
+                Array.Clear(key, 0, key.Length);
                 return r;
             }
             catch (Exception e)
@@ -114,11 +119,17 @@ namespace Tetherwire
             d["HostIdentity"] = identity;
             if (Escrow != null)
                 d["EscrowBag"] = Escrow;
-            PrepareFolder();
+            Setup.PrepareDataFolder("pairing", false);
             string path = PathOf(Udid), tmp = Path.Combine(Folder, Path.GetRandomFileName());
             try
             {
                 File.WriteAllBytes(tmp, Plist.Write(d));
+                var owner = new FileSecurity();
+                owner.SetOwner(Administrators);
+                File.SetAccessControl(tmp, owner);
+                // Replacing keeps the old file's owner: drop a file someone else left in the folder first.
+                if (File.Exists(path) && !WrittenByAdmin(path))
+                    File.Delete(path);
                 if (File.Exists(path))
                     File.Replace(tmp, path, null);
                 else

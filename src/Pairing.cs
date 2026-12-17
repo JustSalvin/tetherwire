@@ -41,15 +41,26 @@ namespace Tetherwire
                     !Array.Exists(filters, f => String.Equals(f, "AppleKmdfFilter",
                                                               StringComparison.OrdinalIgnoreCase)))
                     return false;
-                using (var p = dev.CreateSubKey("Device Parameters"))
-                    p.SetValue(SavedFilters, filters, RegistryValueKind.MultiString);
                 var rest = Array.FindAll(
                     filters, f => !String.Equals(f, "AppleKmdfFilter", StringComparison.OrdinalIgnoreCase) &&
                                   !String.Equals(f, "WUDFRd", StringComparison.OrdinalIgnoreCase));
-                if (rest.Length == 0)
-                    dev.DeleteValue("UpperFilters");
-                else
-                    dev.SetValue("UpperFilters", rest, RegistryValueKind.MultiString);
+                using (var p = dev.CreateSubKey("Device Parameters"))
+                {
+                    p.SetValue(SavedFilters, filters, RegistryValueKind.MultiString);
+                    try
+                    {
+                        if (rest.Length == 0)
+                            dev.DeleteValue("UpperFilters");
+                        else
+                            dev.SetValue("UpperFilters", rest, RegistryValueKind.MultiString);
+                    }
+                    catch
+                    {
+                        // The filters are unchanged: a backup left behind would mark them as suspended.
+                        p.DeleteValue(SavedFilters, false);
+                        throw;
+                    }
+                }
                 Log.Write("Suspended Apple filters on the pairing interface");
             }
             Log.Write(UsbMode.Restart(id)
@@ -476,7 +487,7 @@ namespace Tetherwire
                 doc.Load(r);
             XmlElement root = doc.DocumentElement;
             XmlElement first = root == null ? null : Next(root.FirstChild);
-            var d = first == null ? null : Parse(first) as Dictionary<string, object>;
+            var d = first == null ? null : Parse(first, 0) as Dictionary<string, object>;
             if (d == null)
                 throw new IOException("Invalid iPhone response.");
             return d;
@@ -489,8 +500,14 @@ namespace Tetherwire
             return (XmlElement)n;
         }
 
-        static object Parse(XmlElement e)
+        // Lockdown replies nest a few levels. A deeper reply from a device posing as an iPhone would otherwise
+        // overflow the stack, which ends the process without cleanup.
+        const int MaxDepth = 32;
+
+        static object Parse(XmlElement e, int depth)
         {
+            if (depth > MaxDepth)
+                throw new IOException("Property list nested too deeply.");
             switch (e.Name)
             {
             case "string":
@@ -510,7 +527,7 @@ namespace Tetherwire
             case "array": {
                 var l = new List<object>();
                 for (var c = Next(e.FirstChild); c != null; c = Next(c.NextSibling))
-                    l.Add(Parse(c));
+                    l.Add(Parse(c, depth + 1));
                 return l;
             }
             case "dict": {
@@ -520,7 +537,7 @@ namespace Tetherwire
                     var v = Next(k.NextSibling);
                     if (k.Name != "key" || v == null)
                         throw new IOException("Invalid property list.");
-                    d[k.InnerText] = Parse(v);
+                    d[k.InnerText] = Parse(v, depth + 1);
                     k = Next(v.NextSibling);
                 }
                 return d;

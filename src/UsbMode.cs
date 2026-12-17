@@ -292,13 +292,23 @@ namespace Tetherwire
                 var filters = dev.GetValue("LowerFilters") as string[];
                 if (filters == null || !Array.Exists(filters, f => Same(f, AppleFilter)))
                     return false;
-                using (var p = dev.CreateSubKey("Device Parameters"))
-                    p.SetValue(SavedFilters, filters, RegistryValueKind.MultiString);
                 var rest = Array.FindAll(filters, f => !Same(f, AppleFilter));
-                if (rest.Length == 0)
-                    dev.DeleteValue("LowerFilters");
-                else
-                    dev.SetValue("LowerFilters", rest, RegistryValueKind.MultiString);
+                using (var p = dev.CreateSubKey("Device Parameters"))
+                {
+                    p.SetValue(SavedFilters, filters, RegistryValueKind.MultiString);
+                    try
+                    {
+                        if (rest.Length == 0)
+                            dev.DeleteValue("LowerFilters");
+                        else
+                            dev.SetValue("LowerFilters", rest, RegistryValueKind.MultiString);
+                    }
+                    catch
+                    {
+                        p.DeleteValue(SavedFilters, false); // The filters are unchanged
+                        throw;
+                    }
+                }
                 Log.Write("Suspended filter " + AppleFilter);
                 return true;
             }

@@ -4,6 +4,8 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using Tetherwire;
 using Microsoft.Win32;
@@ -599,6 +601,46 @@ static class Tests
         }
     }
 
+    // A reply nested deeper than lockdown ever nests is refused instead of overflowing the stack.
+    static void PropertyListDepth()
+    {
+        Func<int, byte[]> nested = n => Encoding.UTF8.GetBytes(
+            "<plist><dict><key>a</key>" + new StringBuilder().Insert(0, "<array>", n) +
+            new StringBuilder().Insert(0, "</array>", n) + "</dict></plist>");
+        Check(Plist.Read(nested(20)).ContainsKey("a"), "Nested property list");
+        Check(Throws(() => Plist.Read(nested(60000))), "Deeply nested property list refused");
+    }
+
+    // The data folder refuses a junction or a file in its place, before changing any permission.
+    static void DataFolderLinks()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "Tetherwire-tests-" + Guid.NewGuid().ToString("N"));
+        string target = Path.Combine(root, "target"), link = Path.Combine(root, "link"),
+               file = Path.Combine(root, "file");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(file, "");
+        try
+        {
+            var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"")
+                                       { UseShellExecute = false, CreateNoWindow = true,
+                                         RedirectStandardOutput = true });
+            mklink.StandardOutput.ReadToEnd();
+            mklink.WaitForExit();
+            Check(Directory.Exists(link), "Junction created for the test");
+            Check(Throws(() => Setup.Secure(link, false)), "Junction refused as data folder");
+            Check(Throws(() => Setup.Secure(file, false)), "File refused as data folder");
+            Check(!PairingRecord.WrittenByAdmin(Path.Combine(root, "missing.plist")), "Missing record");
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                Check(!PairingRecord.WrittenByAdmin(file), "Record written by a standard user ignored");
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+                Directory.Delete(link); // Removes the junction only
+            Directory.Delete(root, true);
+        }
+    }
+
     static void Main()
     {
         Acknowledgements();
@@ -613,6 +655,8 @@ static class Tests
         Renewals();
         Ipv6Refusals();
         PropertyLists();
+        PropertyListDepth();
+        DataFolderLinks();
         using (var key = new RSACng(2048))
         using (var other = new RSACng(2048))
         using (var saved = Certificate(key))
