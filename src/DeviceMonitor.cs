@@ -25,7 +25,6 @@ namespace Tetherwire
 
         public string State { get { return status.Item1; } }
 
-        public string Detail { get { return status.Item2; } }
         public Tuple<string, string> Status { get { return status; } }
 
         public Session Current { get { return current; } }
@@ -321,14 +320,9 @@ namespace Tetherwire
                                 denied = true;
                                 throw;
                             }
-                            string stage = null;
                             try
                             {
-                                Session.Run(t, s =>
-                                            {
-                                                stage = s;
-                                                Show(s, "");
-                                            },
+                                Session.Run(t, s => Show(s, ""),
                                             s =>
                                             {
                                                 current = s;
@@ -338,9 +332,8 @@ namespace Tetherwire
                             }
                             catch (Exception e)
                             {
-                                // A missing pairing driver explains a failure to get an address, nothing later.
-                                if (current != null || skipped == null || stage != Session.Requesting ||
-                                    e is OperationCanceledException)
+                                // A missing pairing driver explains an iPhone that assigns no address, nothing else.
+                                if (skipped == null || !(e is NoAddress))
                                     throw;
                                 throw new IOException("This PC could not pair with the iPhone (" + skipped + "). " +
                                                       "Windows Update needs to install the Apple driver. Keep this " +

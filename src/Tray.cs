@@ -361,19 +361,19 @@ namespace Tetherwire
             }
         }
 
-        // Ask on the UI thread and install on the worker.
         // Ask on the UI thread and install on the worker. Exit and driver removal wait for the worker, so it waits
         // for the answer only until the request is cancelled, and a cancelled request shows no prompt.
         bool AskDriver(Target t)
         {
             var gate = new object();
-            var answered = new ManualResetEvent(false);
-            bool yes = false, cancelled = false;
+            bool done = false, yes = false, cancelled = false;
+            Exception error = null;
             ui.BeginInvoke(new Action(delegate {
                 lock (gate)
-                    if (cancelled)
+                    if (cancelled || SessionStop.Stop || closing)
                         return;
-                bool answer;
+                bool answer = false;
+                Exception failed = null;
                 asking = true; // The menu stays closed while the prompt is open.
                 try
                 {
@@ -390,27 +390,32 @@ namespace Tetherwire
                                  MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                                  MessageBoxDefaultButton.Button1) == DialogResult.Yes;
                 }
+                catch (Exception e)
+                {
+                    failed = e;
+                }
                 finally
                 {
                     asking = false;
                 }
                 lock (gate)
-                    if (!cancelled)
-                    {
-                        yes = answer;
-                        answered.Set();
-                    }
-            }));
-            while (!answered.WaitOne(250))
-                if (SessionStop.Stop)
                 {
-                    lock (gate)
-                        cancelled = true;
-                    break;
+                    yes = answer;
+                    error = failed;
+                    done = true;
+                    Monitor.PulseAll(gate);
                 }
-            answered.Dispose();
+            }));
+            lock (gate)
+            {
+                while (!done && !SessionStop.Stop)
+                    Monitor.Wait(gate, 250);
+                cancelled = !done;
+            }
             if (cancelled || SessionStop.Stop)
                 return false;
+            if (error != null)
+                throw new IOException("Could not ask about the driver: " + error.Message, error);
             if (!yes)
             {
                 Log.Write("User declined driver installation.");

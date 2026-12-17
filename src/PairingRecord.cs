@@ -74,9 +74,9 @@ namespace Tetherwire
             string path = PathOf(udid);
             if (!WrittenByAdmin(path))
                 return null;
+            Restrict(path); // Failing here is not a damaged record: let the error show
             try
             {
-                Restrict(path);
                 var d = Plist.Read(File.ReadAllBytes(path));
                 r.HostId = (string)d["HostID"];
                 r.Buid = (string)d["SystemBUID"];
@@ -129,10 +129,12 @@ namespace Tetherwire
                 if (File.Exists(path) && !WrittenByAdmin(path))
                     File.Delete(path);
                 if (File.Exists(path))
-                    File.Replace(tmp, path, null); // Keeps the old file's permissions: set them again below
+                {
+                    Restrict(path); // Replacing keeps the old file's permissions
+                    File.Replace(tmp, path, null);
+                }
                 else
                     File.Move(tmp, path);
-                Restrict(path);
             }
             finally
             {

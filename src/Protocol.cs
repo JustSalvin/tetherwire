@@ -193,7 +193,9 @@ namespace Tetherwire
             return b;
         }
 
-        static bool Check(ArraySegment<byte> frame, byte[] mac, byte[] id, int type)
+        // A reply of this type to our request, with well-formed options and one message type, up to END. Each other
+        // option goes to option (code, offset, length), which can refuse the message.
+        static bool Check(ArraySegment<byte> frame, byte[] mac, byte[] id, int type, Func<int, int, int, bool> option)
         {
             byte[] b = frame.Array;
             int p = frame.Offset;
@@ -221,7 +223,6 @@ namespace Tetherwire
             if (Bytes.U16(b, p + 236) != 0x6382 || Bytes.U16(b, p + 238) != 0x5363)
                 return false;
             p += 240;
-            // Well-formed options with one message type, up to END.
             bool typed = false;
             while (p < end)
             {
@@ -241,6 +242,8 @@ namespace Tetherwire
                         return false;
                     typed = true;
                 }
+                else if (option != null && !option(code, p, len))
+                    return false;
                 p += len;
             }
             return false;
@@ -248,64 +251,49 @@ namespace Tetherwire
 
         internal static Lease Parse(ArraySegment<byte> f, byte[] mac, byte[] id, int type)
         {
-            if (!Check(f, mac, id, type))
-                return null;
             byte[] b = f.Array;
+            bool server = false, mask = false, router = false, expiry = false;
+            uint seconds = 0;
+            if (!Check(f, mac, id, type, (code, p, n) =>
+                       {
+                           if (code == 54)
+                           {
+                               if (server || n != 4 || !Bytes.Same(b, p, Lease.Phone))
+                                   return false;
+                               server = true;
+                           }
+                           else if (code == 1)
+                           {
+                               if (mask || n != 4 || !Bytes.Same(b, p, Mask))
+                                   return false;
+                               mask = true;
+                           }
+                           else if (code == 3)
+                           {
+                               if (n < 4 || n % 4 != 0 || !Bytes.Same(b, p, Lease.Phone))
+                                   return false;
+                               router = true;
+                           }
+                           else if (code == 51)
+                           {
+                               if (expiry || n != 4)
+                                   return false;
+                               expiry = true;
+                               seconds = (uint)Bytes.U32(b, p);
+                           }
+                           return true;
+                       }) ||
+                !server || !mask || type != 2 && !expiry)
+                return null;
             int s = f.Offset;
             if (!Bytes.Same(b, s + 26, Lease.Phone))
                 return null;
-            int udp = s + 14 + (b[s + 14] & 15) * 4, end = udp + Bytes.U16(b, udp + 4);
-            var a = new Lease { Mac = mac, Peer = Bytes.Copy(b, s + 6, 6), Ip = Bytes.Copy(b, udp + 24, 4) };
+            int udp = s + 14 + (b[s + 14] & 15) * 4;
+            var a = new Lease { Mac = mac, Peer = Bytes.Copy(b, s + 6, 6), Ip = Bytes.Copy(b, udp + 24, 4),
+                                RouterConfirmed = router, Seconds = seconds };
             if (!Lease.ValidMac(a.Peer) || !Lease.Local(a.Ip) || a.Ip[3] < 2 || a.Ip[3] > 14)
                 return null;
-            bool server = false, mask = false, kind = false, expiry = false;
-            int p = udp + 248;
-            while (p < end)
-            {
-                int code = b[p++];
-                if (code == 255)
-                    return server && mask && kind && (type == 2 || expiry) ? a : null;
-                if (code == 0)
-                    continue;
-                if (p >= end)
-                    return null;
-                int n = b[p++];
-                if (n > end - p)
-                    return null;
-                if (code == 53)
-                {
-                    if (kind || n != 1 || b[p] != type)
-                        return null;
-                    kind = true;
-                }
-                if (code == 54)
-                {
-                    if (server || n != 4 || !Bytes.Same(b, p, Lease.Phone))
-                        return null;
-                    server = true;
-                }
-                if (code == 1)
-                {
-                    if (mask || n != 4 || !Bytes.Same(b, p, Mask))
-                        return null;
-                    mask = true;
-                }
-                if (code == 3)
-                {
-                    if (n < 4 || n % 4 != 0 || !Bytes.Same(b, p, Lease.Phone))
-                        return null;
-                    a.RouterConfirmed = true;
-                }
-                if (code == 51)
-                {
-                    if (expiry || n != 4)
-                        return null;
-                    expiry = true;
-                    a.Seconds = (uint)Bytes.U32(b, p);
-                }
-                p += n;
-            }
-            return null;
+            return a;
         }
 
         static byte[] Request(Lease a, byte[] id)
@@ -352,7 +340,7 @@ namespace Tetherwire
                     }
                     foreach (var f in frames)
                     {
-                        if (type == 5 && Check(f, mac, id, 6))
+                        if (type == 5 && Check(f, mac, id, 6, null))
                             throw new IOException("The iPhone rejected the address (DHCPNAK).");
                         var result = Parse(f, mac, id, type);
                         if (result != null)
@@ -362,7 +350,7 @@ namespace Tetherwire
                 if (SessionStop.Stop)
                     throw new OperationCanceledException();
             }
-            throw new IOException("The iPhone did not assign an address. Check Personal Hotspot.");
+            throw new NoAddress();
         }
 
         public static Lease Acquire(Usb usb)
@@ -404,7 +392,7 @@ namespace Tetherwire
 
         internal static bool Nak(ArraySegment<byte> f, Lease a, byte[] id)
         {
-            return Check(f, a.Mac, id, 6) && Bytes.Same(f.Array, f.Offset + 6, a.Peer) &&
+            return Check(f, a.Mac, id, 6, null) && Bytes.Same(f.Array, f.Offset + 6, a.Peer) &&
                    Bytes.Same(f.Array, f.Offset + 26, Lease.Phone);
         }
     }
@@ -497,6 +485,11 @@ namespace Tetherwire
     sealed class HotspotOff : IOException
     {
         public HotspotOff(Exception e) : base("Personal Hotspot is off on the iPhone.", e) {}
+    }
+
+    sealed class NoAddress : IOException
+    {
+        public NoAddress() : base("The iPhone did not assign an address. Check Personal Hotspot.") {}
     }
 
     static class Frames

@@ -58,12 +58,10 @@ namespace Tetherwire
             renewal = new Renewal(a);
         }
 
-        internal const string Requesting = "Requesting an address";
-
         public static void Run(Target t, Action<string> stage, Action<Session> online)
         {
             Tunnel.CheckNetwork();
-            stage(Requesting);
+            stage("Requesting an address");
             using (var usb = new Usb(t))
             {
                 var lease = Dhcp.Acquire(usb);
