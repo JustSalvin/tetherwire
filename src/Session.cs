@@ -40,7 +40,8 @@ namespace IPhoneUsb
         Exception failure;
         long progress;
         public long Received, Sent;
-        long fullQueueDrops;
+        long fullQueueDrops, skippedBlocks;
+        int brokenRun;
         public string Address { get { return lease.Address; } }
         long Now
         {
@@ -121,7 +122,8 @@ namespace IPhoneUsb
                 sender.Join();
             }
             Log.Write("Session ended. Received " + (Received / 1000000) + " MB, sent " + (Sent / 1000000) +
-                      " MB. IPv4 packets dropped because the Wintun queue was full: " + fullQueueDrops);
+                      " MB. IPv4 packets dropped because the Wintun queue was full: " + fullQueueDrops +
+                      ". Invalid USB blocks skipped: " + skippedBlocks);
             if (failure != null && !(failure is OperationCanceledException))
                 throw failure;
             try
@@ -184,11 +186,27 @@ namespace IPhoneUsb
             }
         }
 
-        // Each inbound NCM block contains one or more Ethernet frames.
+        // Each inbound NCM block contains one or more Ethernet frames. The iPhone also sends a few short
+        // control messages: ignore them. Skip a broken block whole; only a run of them ends the session.
         void Incoming(byte[] b, int n)
         {
+            if (n < Ncm.Header && !Ncm.Tagged(b, n))
+                return;
+            try
+            {
+                Ncm.Split(b, n, frames);
+                brokenRun = 0;
+            }
+            catch (InvalidDataException e)
+            {
+                if (++skippedBlocks <= 3)
+                    Log.Write("Skipped an invalid USB block of " + n + " bytes: " + e.Message);
+                if (++brokenRun >= 8)
+                    throw new IOException("The iPhone sent invalid data (" + e.Message + ").", e);
+                return;
+            }
             int delivered = 0;
-            foreach (var f in Ncm.Split(b, n, frames))
+            foreach (var f in frames)
             {
                 int p = f.Offset;
                 if (b[p + 12] != 8)
