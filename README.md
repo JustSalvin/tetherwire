@@ -83,6 +83,8 @@ Keep `%ProgramFiles%\iPhoneUSB` until you remove the driver, and keep
 - **Missing driver** — Open the tray menu and choose **Install iPhone driver...**
   if available. If interface 1 is missing or lacks WinUSB, check Windows Update
   for iPhone drivers.
+- **Turn on Personal Hotspot** — The iPhone is connected but its hotspot is off.
+  Turn on **Allow Others to Join**; Tetherwire tries again every 5 seconds.
 - **Hotspot unavailable** — Unlock the phone, check Personal Hotspot and reconnect
   the cable. Disconnect any Wi-Fi or Bluetooth connection to the same hotspot.
 - **Apple Devices cannot see the iPhone** — Make sure Apple Mobile Device Service

@@ -104,7 +104,7 @@ namespace Tetherwire
                       offline = Draw(Color.FromArgb(120, 120, 120)),
                       warning = Draw(Color.FromArgb(215, 120, 0));
         long lastRx, lastTx, lastTicks;
-        string lastState = "";
+        string asked; // The request last shown in a balloon
         Session lastSession;
         volatile bool closing;
 
@@ -276,9 +276,15 @@ namespace Tetherwire
                 icon.Icon = next;
             string tip = App.Title + " - " + s;
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-            if (s != lastState && (s == "Trust this computer" || s == "Unlock your iPhone"))
+            // Show each request once until the iPhone connects or goes away: retries pass through other states.
+            if (on || s == "Waiting for iPhone")
+                asked = null;
+            else if (s != asked &&
+                     (s == "Trust this computer" || s == "Unlock your iPhone" || s == DeviceMonitor.TurnOnHotspot))
+            {
                 icon.ShowBalloonTip(10000, s, d, ToolTipIcon.Info);
-            lastState = s;
+                asked = s;
+            }
         }
 
         // Keep the driver prompt visible above other windows.

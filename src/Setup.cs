@@ -79,14 +79,15 @@ namespace Tetherwire
 
         // %ProgramData%\Tetherwire holds pairing records and logs. Standard users can create folders in
         // %ProgramData%, so the app takes over any folder it finds there: Administrators own it, only
-        // Administrators and SYSTEM can change it, and a link to another folder is refused.
+        // Administrators and SYSTEM can change it, and a link to another folder is refused. Users can open it to
+        // reach the logs; the pairing folder sets its own permissions without them.
         public static readonly string DataFolder =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), App.Title);
 
         public static string PrepareDataFolder(string name, bool usersRead)
         {
             string dir = Path.Combine(DataFolder, name);
-            Secure(DataFolder, false);
+            Secure(DataFolder, true);
             Secure(dir, usersRead);
             return dir;
         }

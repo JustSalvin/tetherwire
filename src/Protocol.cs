@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -285,7 +286,17 @@ namespace Tetherwire
             var frames = new List<ArraySegment<byte>>(21);
             for (int attempt = 0; attempt < 2; attempt++)
             {
-                usb.Send(tx);
+                try
+                {
+                    usb.Send(tx);
+                }
+                catch (Win32Exception e)
+                {
+                    // ERROR_SEM_TIMEOUT: the iPhone does not read its USB network interface.
+                    if (e.NativeErrorCode == 121)
+                        throw new HotspotOff(e);
+                    throw;
+                }
                 var t = Stopwatch.StartNew();
                 while (t.ElapsedMilliseconds < 3200 && !SessionStop.Stop)
                 {
@@ -442,5 +453,11 @@ namespace Tetherwire
             send(packet);
             return false;
         }
+    }
+
+    // With Personal Hotspot off, the iPhone leaves its USB network interface unread: the first frame times out.
+    sealed class HotspotOff : IOException
+    {
+        public HotspotOff(Exception e) : base("Personal Hotspot is off on the iPhone.", e) {}
     }
 }

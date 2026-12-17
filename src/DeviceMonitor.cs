@@ -117,6 +117,8 @@ namespace Tetherwire
             }
         }
 
+        public const string TurnOnHotspot = "Turn on Personal Hotspot";
+
         internal static string Describe(Exception e)
         {
             var w = e as Win32Exception;
@@ -363,6 +365,16 @@ namespace Tetherwire
                                 delay = 1;
                                 Show("Waiting for iPhone", "");
                                 Log.Write("iPhone disconnected");
+                            }
+                            else if (e is HotspotOff)
+                            {
+                                // The user is about to turn the hotspot on and an attempt costs little: retry
+                                // often, log once.
+                                if (errors++ == 0)
+                                    Log.Write(e.Message);
+                                delay = 5;
+                                Show(TurnOnHotspot, "On the iPhone, open Settings > Personal Hotspot and turn " +
+                                                    "on Allow Others to Join.");
                             }
                             else
                             {
