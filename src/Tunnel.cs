@@ -232,7 +232,8 @@ namespace IPhoneUsb
             return true;
         }
 
-        // Copy the IP packet after the Ethernet header. Return -1 to retry or zero on timeout or oversize.
+        // Copy the IP packet after the Ethernet header. Return -1 to retry (also after dropping an oversized
+        // packet) or zero after waiting 500 ms with nothing to send.
         public int Take(byte[] b, Action beforeWait)
         {
             uint size;
@@ -251,7 +252,7 @@ namespace IPhoneUsb
             try
             {
                 if (size > 1500)
-                    return 0;
+                    return -1;
                 Marshal.Copy(p, b, 14, (int)size);
                 return (int)size;
             }

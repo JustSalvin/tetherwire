@@ -133,6 +133,15 @@ namespace IPhoneUsb
             r = Get(tun.Index);
             if (r.Luid != tun.Luid || r.Mtu != 1500 || r.Metric != 1 || r.Automatic != 0 || r.DadTransmits != 0)
                 throw new IOException("Windows did not apply the requested metric or MTU.");
+            // Windows gives IPv6 Wintun's MTU of 65535. With 1500 it fragments large datagrams instead, and
+            // every IPv6 packet fits the send buffer and gets the local refusal. IPv6 may be disabled.
+            var v6 = new IpIf { Family = 23, Index = tun.Index };
+            if (GetIpInterfaceEntry(ref v6) == 0 && v6.Luid == tun.Luid && v6.Mtu != 1500)
+            {
+                v6.Mtu = 1500;
+                if (SetIpInterfaceEntry(ref v6) != 0)
+                    Log.Write("Could not set the IPv6 MTU of the iPhone USB adapter");
+            }
         }
 
         public static void SetDns(Tunnel tun)
