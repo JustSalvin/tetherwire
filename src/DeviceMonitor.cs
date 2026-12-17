@@ -19,10 +19,10 @@ namespace Tetherwire
         volatile Tuple<string, string> status = Tuple.Create("Starting", ""); // State and detail, read together
         volatile Target missingDriver; // The network interface while it does not use libusbK
         volatile string driverRequested; // The interface the user agreed to install the driver for
-        bool modeTried, fresh; // fresh: Disable asked to forget the connection state
-        string denied; // The interface whose trust request the user declined
+        bool modeTried, fresh; // fresh: Disable asked to restore USB settings and forget the connection state
+        string replug, replugStatus; // The interface that needs a reconnection, after a trust request failed
         int errors; // Failures in a row, for the retry delay
-        long missingSince; // When the iPhone was first seen without its network interface
+        long missingSince; // When the iPhone was first seen without its network interface or its driver
         int revision;
         long onlineSince;
         public bool Enabled { get { return enabled; } }
@@ -35,10 +35,10 @@ namespace Tetherwire
 
         public Target MissingDriver { get { return missingDriver; } }
 
-        // install runs on the worker after RequestDriver and returns true once the driver is installed.
-        public DeviceMonitor(Func<bool> install, Action changed)
+        // installDriver runs on the worker after RequestDriver and returns true once the driver is installed.
+        public DeviceMonitor(Func<bool> installDriver, Action changed)
         {
-            this.installDriver = install;
+            this.installDriver = installDriver;
             this.changed = changed;
             worker = new Thread(Loop);
             worker.IsBackground = true;
@@ -115,18 +115,22 @@ namespace Tetherwire
             }
         }
 
+        // Exit: no new work starts after this, including a driver installation. Join then waits for the worker.
         public void Quit()
         {
-            bool install;
             lock (sync)
             {
                 quit = true;
                 revision++;
                 SessionStop.Stop = true;
                 wake.Set();
-                install = installing; // Starts only under this lock, and not after quit
             }
-            if (worker.Join(install ? Timeout.Infinite : 10000)) // Windows cannot cancel a driver installation
+        }
+
+        public void Join()
+        {
+            // An installation starts only under sync and not after Quit. Windows cannot cancel one.
+            if (worker.Join(installing ? Timeout.Infinite : 10000))
             {
                 wake.Dispose();
                 idle.Dispose();
@@ -139,16 +143,41 @@ namespace Tetherwire
         {
             modeTried = false;
             missingSince = 0;
-            denied = null;
+            replug = null;
             driverRequested = null;
             errors = 0; // Quick retries again
+        }
+
+        // Windows adds the iPhone's interfaces and their drivers one by one, each with a device notification. True
+        // once the one awaited has had a few seconds.
+        bool Settled()
+        {
+            if (missingSince == 0)
+                missingSince = Stopwatch.GetTimestamp();
+            return Stopwatch.GetTimestamp() - missingSince >= 4 * Stopwatch.Frequency;
+        }
+
+        // Undo this app's USB settings: "" or a note for the user.
+        static string RestoreUsb()
+        {
+            try
+            {
+                UsbMode.Reset();
+                return "";
+            }
+            catch (Exception e)
+            {
+                Log.Write("USB restore failed: " + Log.Describe(e));
+                return "Apple's USB settings could not be restored. Enable and disable again, or exit, to retry.";
+            }
         }
 
         // States the tray reacts to.
         public const string Waiting = "Waiting for iPhone", Connected = "Connected", Retrying = "Retrying in ",
                             TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
                             TurnOnHotspot = "Turn on Personal Hotspot", DriverRequired = "Driver required";
-        const string Enabling = "Enabling USB tethering", Declined = "Trust request declined",
+        internal const string Declined = "Trust request declined", NoAnswer = "No answer to the trust request";
+        const string Enabling = "Enabling USB tethering", Connecting = "Connecting to iPhone",
                      Unavailable = "iPhone connected, hotspot unavailable",
                      UnavailableDetail = "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.";
         internal const string Replug = "Disconnect and reconnect your iPhone to try again.";
@@ -198,13 +227,15 @@ namespace Tetherwire
             while (true)
             {
                 int rev;
-                bool active;
+                bool active, on, reset;
                 lock (sync)
                 {
                     if (quit)
                         return;
                     rev = revision;
-                    active = enabled && !sleeping;
+                    on = enabled;
+                    active = on && !sleeping;
+                    reset = fresh; // Disable, even if Enable followed before this
                     if (fresh)
                     {
                         fresh = false;
@@ -215,7 +246,7 @@ namespace Tetherwire
                     else
                         wake.Reset();
                 }
-                if (!active && enabled)
+                if (!active && on)
                 {
                     // Asleep: keep the USB settings and wait for the PC to wake up.
                     watchDevices = false;
@@ -233,18 +264,7 @@ namespace Tetherwire
                 {
                     watchDevices = false;
                     missingDriver = null;
-                    string note = "";
-                    try
-                    {
-                        UsbMode.Reset();
-                    }
-                    catch (Exception e)
-                    {
-                        Log.Write("USB restore failed: " + Log.Describe(e));
-                        note = "Apple's USB settings could not be restored. Enable and disable again, or exit, " +
-                               "to retry.";
-                    }
-                    Show("Disabled", note);
+                    Show("Disabled", RestoreUsb());
                     lock (sync)
                     {
                         if (!enabled)
@@ -253,6 +273,8 @@ namespace Tetherwire
                     wake.WaitOne();
                     continue;
                 }
+                if (reset)
+                    RestoreUsb();
                 int delay = 2;
                 bool backoff = false; // After an error
                 Target t = null;
@@ -261,7 +283,7 @@ namespace Tetherwire
                     watchDevices = true;
                     bool present;
                     t = Target.Find(out present);
-                    if (t != null || !present)
+                    if (t == null ? !present : t.Service.Length > 0) // Not waiting for an interface or driver
                         missingSince = 0;
                     if (t == null)
                     {
@@ -276,14 +298,10 @@ namespace Tetherwire
                             // missed.
                             delay = 30;
                         }
-                        else if (missingSince == 0 || Stopwatch.GetTimestamp() - missingSince < 4 * Stopwatch.Frequency)
+                        else if (!Settled())
                         {
-                            // Windows adds the iPhone's interfaces one by one, each with a device notification:
-                            // give the network interface a few seconds before changing USB settings or telling
-                            // the user to reconnect.
-                            if (missingSince == 0)
-                                missingSince = Stopwatch.GetTimestamp();
-                            Show("Connecting to iPhone", "Waiting for its USB network interface.");
+                            // Before changing USB settings or telling the user to reconnect.
+                            Show(Connecting, "Waiting for its USB network interface.");
                             delay = 1;
                         }
                         else if (!modeTried)
@@ -333,6 +351,12 @@ namespace Tetherwire
                         else
                             delay = 30;
                     }
+                    else if (t.Service.Length == 0 && !Settled())
+                    {
+                        // Before asking to install the driver.
+                        Show(Connecting, "Waiting for the driver of its USB network interface.");
+                        delay = 1;
+                    }
                     else if (!t.IsLibusbK)
                     {
                         missingDriver = t;
@@ -369,24 +393,25 @@ namespace Tetherwire
                     else
                     {
                         missingDriver = null;
-                        if (denied == t.Id)
+                        if (replug == t.Id)
                         {
-                            Show(Declined, Replug);
+                            Show(replugStatus, Replug);
                             delay = 30;
                         }
                         else
                         {
                             // Creating the virtual adapter also triggers WM_DEVICECHANGE.
                             watchDevices = false;
-                            Show("Connecting to iPhone", "Opening a pairing session.");
+                            Show(Connecting, "Opening a pairing session.");
                             string skipped;
                             try
                             {
                                 skipped = Pairing.Unlock(t, Show);
                             }
-                            catch (PairingDenied)
+                            catch (ReconnectRequired e)
                             {
-                                denied = t.Id;
+                                replug = t.Id;
+                                replugStatus = e.Status;
                                 throw;
                             }
                             try
@@ -423,32 +448,36 @@ namespace Tetherwire
                     // declined trust request is noticed. Other notifications do not end the delay (see below).
                     watchDevices = true;
                     backoff = true;
+                    // Outside the lock, which the UI thread takes: Windows can be slow to answer.
+                    bool gone = t != null && !Devices.IsPresent(t.Id);
+                    long online = current == null ? 0 : Stopwatch.GetTimestamp() - Volatile.Read(ref onlineSince);
                     lock (sync)
                     {
                         if (!quit && rev == revision)
                         {
-                            // Unplugging the cable or sleeping ends a working session with a USB error, often
-                            // before Windows removes the device: reconnect at once. A session that fails soon
-                            // after connecting gets the growing delay, so a recurring fault cannot loop quickly.
-                            bool online = current != null, lasted = online &&
-                                Stopwatch.GetTimestamp() - Volatile.Read(ref onlineSince) > 10 * Stopwatch.Frequency;
-                            if (lasted)
+                            if (gone) // No fault to slow down
                             {
                                 errors = 0;
-                                delay = 1;
-                                Show("Connection lost", Log.Describe(e));
-                                Log.Write("Connection lost: " + Log.Describe(e));
-                            }
-                            else if (t != null && !Devices.IsPresent(t.Id)) // Gone: no fault to slow down
-                            {
                                 delay = 1;
                                 Show(Waiting, "");
                                 Log.Write("iPhone disconnected");
                             }
-                            else if (e is PairingDenied)
+                            else if (online > 10 * Stopwatch.Frequency)
+                            {
+                                // Unplugging the cable or sleeping ends a working session with a USB error, often
+                                // before Windows removes the device: reconnect at once. If losses recur, the delay
+                                // grows as after other errors; a long session starts afresh.
+                                if (online > 120 * Stopwatch.Frequency)
+                                    errors = 0;
+                                delay = errors == 0 ? 1 : Math.Min(30, 2 << Math.Min(4, errors));
+                                errors++;
+                                Show("Connection lost", Log.Describe(e));
+                                Log.Write("Connection lost: " + Log.Describe(e));
+                            }
+                            else if (e is ReconnectRequired)
                             {
                                 delay = 30;
-                                Show(Declined, Replug);
+                                Show(((ReconnectRequired)e).Status, Replug);
                             }
                             else if (e is HotspotOff)
                             {

@@ -134,7 +134,7 @@ namespace Tetherwire
                 var vh = new byte[12];
                 Bytes.Put32(vh, 0, 2);
                 Send(ProtoVersion, vh, null, 0, 0);
-                DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                var deadline = new Deadline(5000);
                 while (version == 0)
                 {
                     byte[] f = Receive(deadline);
@@ -150,9 +150,11 @@ namespace Tetherwire
                 if (version >= 2)
                     Send(ProtoSetup, new byte[0], new byte[] { 7 }, 0, 1);
             }
-            catch
+            catch (Exception e)
             {
                 usb.Dispose();
+                if (e is Win32Exception) // Not a missing interface: the caller does not skip pairing for this
+                    throw new IOException("Pairing interface: " + e.Message, e);
                 throw;
             }
         }
@@ -187,7 +189,7 @@ namespace Tetherwire
         }
 
         // Read a complete packet including its header.
-        byte[] Receive(DateTime deadline)
+        byte[] Receive(Deadline deadline)
         {
             while (true)
             {
@@ -213,7 +215,7 @@ namespace Tetherwire
                 }
                 if (SessionStop.Stop)
                     throw new OperationCanceledException();
-                if (DateTime.UtcNow > deadline)
+                if (deadline.Passed)
                     throw new TimeoutException("No response on the pairing interface.");
                 int n = usb.Read(chunk);
                 if (n > 0)
@@ -240,7 +242,7 @@ namespace Tetherwire
         }
 
         // Dispatch one packet to the active connection.
-        internal void Pump(DateTime deadline)
+        internal void Pump(Deadline deadline)
         {
             byte[] f = Receive(deadline);
             if (Bytes.U32(f, 0) != ProtoTcp)
@@ -253,6 +255,11 @@ namespace Tetherwire
                 return;
             byte flags = f[o + 13];
             int data = o + (f[o + 12] >> 4) * 4;
+            if (data < o + 20 || data > f.Length)
+            {
+                c.State = 2; // An invalid header: the stream cannot go on
+                return;
+            }
             if (c.State == 0)
             {
                 if (flags == (Syn | Ack))
@@ -266,7 +273,7 @@ namespace Tetherwire
                     c.State = 2;
                 return;
             }
-            if ((flags & (Rst | Fin)) != 0 || (flags & Ack) == 0)
+            if ((flags & Rst) != 0 || (flags & Ack) == 0)
             {
                 c.State = 2;
                 return;
@@ -278,6 +285,8 @@ namespace Tetherwire
                 c.AckNo += (uint)n;
                 SendTcp(c, Ack, null, 0, 0);
             }
+            if ((flags & Fin) != 0)
+                c.State = 2; // After the data it carries, which Read returns first
         }
 
         public MuxConnection Connect(ushort port)
@@ -285,7 +294,7 @@ namespace Tetherwire
             var c = new MuxConnection(this, nextPort++, port);
             active = c;
             SendTcp(c, Syn, null, 0, 0);
-            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+            var deadline = new Deadline(10000);
             while (c.State == 0)
                 Pump(deadline);
             if (c.State != 1)
@@ -339,9 +348,17 @@ namespace Tetherwire
             rxStart = off;
         }
 
+        int timeout = 20000;
+        public override bool CanTimeout { get { return true; } }
+        public override int ReadTimeout
+        {
+            get { return timeout; }
+            set { timeout = value; }
+        }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
-            DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+            var deadline = new Deadline(timeout);
             while (rx.Length - rxStart == 0)
             {
                 if (State != 1)
@@ -455,6 +472,7 @@ namespace Tetherwire
                 Call(c, q).TryGetValue("Number", out result);
                 if (!(result is long) || (long)result != 0)
                     throw new IOException("Apple Mobile Device Service refused the connection (" + result + ").");
+                c.ReadTimeout = 20000; // The iPhone's own pace from here, as over USB
                 var open = c;
                 c = null;
                 return open;
@@ -481,11 +499,13 @@ namespace Tetherwire
                 IAsyncResult pending = sock.BeginConnect(IPAddress.Loopback, Port, null, null);
                 using (pending.AsyncWaitHandle)
                 {
-                    if (pending.AsyncWaitHandle.WaitOne(1000))
+                    // A listener accepts at once; Windows takes about 2 s to refuse a connection to a closed port.
+                    if (pending.AsyncWaitHandle.WaitOne(250))
                     {
                         sock.EndConnect(pending);
                         if (!Trusted(sock))
                             return null;
+                        sock.NoDelay = true; // Small requests and TLS records
                         var s = new NetworkStream(sock, true) { ReadTimeout = 5000, WriteTimeout = 5000 };
                         sock = null;
                         return s;
@@ -533,10 +553,12 @@ namespace Tetherwire
             for (int i = 0; i < rows && 4 + 24 * (i + 1) <= table.Length; i++)
             {
                 int row = 4 + 24 * i; // MIB_TCPROW_OWNER_PID: state, address, port, remote address, port, PID
-                if (BitConverter.ToUInt32(table, row + 4) == 0x0100007F && Bytes.U16(table, row + 8) == Port &&
-                    Bytes.U16(table, row + 16) == client)
+                if (BitConverter.ToInt32(table, row) == 5 && // MIB_TCP_STATE_ESTAB
+                    BitConverter.ToUInt32(table, row + 4) == 0x0100007F && Bytes.U16(table, row + 8) == Port &&
+                    BitConverter.ToUInt32(table, row + 12) == 0x0100007F && Bytes.U16(table, row + 16) == client)
                     return FromProgramFiles(BitConverter.ToInt32(table, row + 20));
             }
+            Log.Write("No owner found for the connection to port " + Port);
             return false;
         }
 
@@ -598,7 +620,7 @@ namespace Tetherwire
 
         internal static Dictionary<string, object> Read(Stream s)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var deadline = new Deadline(30000);
             byte[] h = Lockdown.Exactly(s, 16, deadline);
             int len = BitConverter.ToInt32(h, 0);
             if (len <= 16 || len > 1 << 20 || BitConverter.ToInt32(h, 8) != 8)

@@ -208,12 +208,12 @@ namespace Tetherwire
             byte current;
             if (UsbK_GetPipePolicy(h, output, RawIo, ref size, out current) && size == 1)
             {
+                restoreWritePolicy = true; // Off at the end even if it was on: libusbK's default
                 if (current != 0)
                     return;
                 uint enabled = 1;
                 if (UsbK_SetPipePolicy(h, output, RawIo, 1, ref enabled))
                 {
-                    restoreWritePolicy = true;
                     size = 1;
                     if (UsbK_GetPipePolicy(h, output, RawIo, ref size, out current) && current != 0)
                     {
@@ -511,6 +511,8 @@ namespace Tetherwire
             if (cancelled)
                 throw new OperationCanceledException();
             Start(data, len);
+            if (cancelled)
+                pipe.Abort(input); // Cancel ran before this write started
         }
 
         // From another thread: end the wait for queued writes, which the driver times out only one at a time,

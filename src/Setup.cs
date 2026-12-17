@@ -185,13 +185,26 @@ namespace Tetherwire
             string expectedHash;
             using (var embedded = new MemoryStream(Resource("driver/" + Inf), false))
                 expectedHash = Sha256(embedded);
+            var report = new StringBuilder();
+            bool removed = true, reboot = false; // removed: the certificates are no longer needed
             foreach (string path in Directory.GetFiles(
                          Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "oem*.inf"))
-                using (var installed = File.OpenRead(path))
-                    if (Sha256(installed) == expectedHash)
-                        infs.Add(Path.GetFileName(path));
-            var report = new StringBuilder();
-            bool removed = true, reboot = false;
+            {
+                try
+                {
+                    using (var installed = File.OpenRead(path))
+                        if (Sha256(installed) == expectedHash)
+                            infs.Add(Path.GetFileName(path));
+                }
+                catch (FileNotFoundException)
+                {
+                }
+                catch (Exception e) // It may be this app's: keep the certificates the driver needs
+                {
+                    removed = false;
+                    report.AppendLine("Could not read " + Path.GetFileName(path) + ": " + Log.Describe(e));
+                }
+            }
             foreach (string inf in infs)
             {
                 var info = new ProcessStartInfo(
@@ -202,24 +215,50 @@ namespace Tetherwire
                     CreateNoWindow = true,
                     RedirectStandardOutput = true
                 };
-                using (var p = Process.Start(info))
+                try
                 {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    if (p.ExitCode != 0 && p.ExitCode != 3010)
-                        removed = false;
-                    reboot |= p.ExitCode == 3010;
-                    Log.Write("pnputil " + inf + " -> " + p.ExitCode + " | " +
-                              output.Replace(Environment.NewLine, " "));
-                    report.AppendLine(p.ExitCode == 0 || p.ExitCode == 3010
-                                          ? "Driver " + inf + " removed."
-                                          : "Driver " + inf + ". PnPUtil returned code " + p.ExitCode + ".");
+                    Uninstall(info, inf, report, ref removed, ref reboot);
+                }
+                catch (Exception e)
+                {
+                    removed = false;
+                    report.AppendLine("Driver " + inf + ": " + Log.Describe(e));
                 }
             }
             if (infs.Count == 0)
                 report.AppendLine("No " + App.Title + " driver found.");
             if (reboot)
                 report.AppendLine("Restart Windows to finish removing the driver.");
+            FinishRemoval(removed, report);
+            Log.Write("Driver removal: " + report.ToString().Replace(Environment.NewLine, " "));
+            return report.ToString();
+        }
+
+        // Run pnputil for one package, with a bound on the wait.
+        static void Uninstall(ProcessStartInfo info, string inf, StringBuilder report, ref bool removed,
+                              ref bool reboot)
+        {
+            using (var p = Process.Start(info))
+            {
+                var read = p.StandardOutput.ReadToEndAsync();
+                if (!p.WaitForExit(120000))
+                {
+                    removed = false;
+                    report.AppendLine("Driver " + inf + ": PnPUtil did not finish.");
+                    return;
+                }
+                if (p.ExitCode != 0 && p.ExitCode != 3010)
+                    removed = false;
+                reboot |= p.ExitCode == 3010;
+                Log.Write("pnputil " + inf + " -> " + p.ExitCode + " | " + read.Result.Replace(Environment.NewLine, " "));
+                report.AppendLine(p.ExitCode == 0 || p.ExitCode == 3010
+                                      ? "Driver " + inf + " removed."
+                                      : "Driver " + inf + ". PnPUtil returned code " + p.ExitCode + ".");
+            }
+        }
+
+        static void FinishRemoval(bool removed, StringBuilder report)
+        {
             if (removed)
                 RemoveOwnedCertificates(new[] { StoreName.Root, StoreName.TrustedPublisher }, report);
             try
@@ -231,8 +270,6 @@ namespace Tetherwire
             {
                 report.AppendLine("Could not restore the saved iPhone USB settings: " + Log.Describe(e));
             }
-            Log.Write("Driver removal: " + report.ToString().Replace(Environment.NewLine, " "));
-            return report.ToString();
         }
 
         static string TrustMarker(StoreName name)
@@ -291,15 +328,16 @@ namespace Tetherwire
                     if (store.Certificates.Find(X509FindType.FindByThumbprint, DriverCertificate, false)
                             .Count == 0)
                     {
-                        store.Add(cert);
+                        // The mark first: removal needs it even if the app ends right after the certificate is added.
+                        File.WriteAllText(TrustMarker(name), DriverCertificate);
                         try
                         {
-                            File.WriteAllText(TrustMarker(name), DriverCertificate);
+                            store.Add(cert);
                             added.Add(name);
                         }
                         catch
                         {
-                            store.Remove(cert);
+                            File.Delete(TrustMarker(name));
                             throw;
                         }
                         Log.Write("Added driver certificate to " + name);
@@ -353,17 +391,40 @@ namespace Tetherwire
             image = new FileStream(Application.ExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         }
 
-        public static void EnableAutostart()
+        static string AutostartCopy { get { return Path.Combine(Folder, App.Title + ".exe"); } }
+
+        // The protected copy that runs at sign-in becomes the running version.
+        static void CopyImage()
         {
             PrepareFolder(Folder);
-            string target = Path.Combine(Folder, App.Title + ".exe");
-            if (!String.Equals(image.Name, Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
-                using (var copy = new MemoryStream())
-                {
-                    image.Position = 0;
-                    image.CopyTo(copy);
-                    WriteIfDifferent(target, copy.ToArray());
-                }
+            if (String.Equals(image.Name, Path.GetFullPath(AutostartCopy), StringComparison.OrdinalIgnoreCase))
+                return;
+            using (var copy = new MemoryStream())
+            {
+                image.Position = 0;
+                image.CopyTo(copy);
+                WriteIfDifferent(AutostartCopy, copy.ToArray());
+            }
+        }
+
+        // With start at sign-in on, a newer or older executable started by hand replaces the copy.
+        internal static void UpdateAutostartCopy()
+        {
+            try
+            {
+                if (AutostartEnabled())
+                    CopyImage();
+            }
+            catch (Exception e)
+            {
+                Log.Write("Could not update the copy that starts at sign-in: " + Log.Describe(e));
+            }
+        }
+
+        public static void EnableAutostart()
+        {
+            CopyImage();
+            string target = AutostartCopy;
             string sid = UserSid();
             dynamic scheduler = Scheduler();
             dynamic root = scheduler.GetFolder(@"\");

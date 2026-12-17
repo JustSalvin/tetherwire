@@ -12,7 +12,8 @@ namespace Tetherwire
     {
         static readonly object gate = new object();
         public static readonly string Path = System.IO.Path.Combine(Setup.Folder, "logs", App.Title + ".log");
-        static int folder; // 0 not prepared yet, 1 ready, -1 unusable
+        static int folder; // 0 not prepared yet, 1 ready, -1 being prepared
+        static int failedAt = Environment.TickCount - 60000; // The last failure to prepare it
 
         public static bool Ready { get { lock (gate) return folder > 0; } }
         public static void Write(string text)
@@ -21,19 +22,36 @@ namespace Tetherwire
             {
                 lock (gate)
                 {
-                    if (folder == 0)
+                    if (folder == 0 && unchecked(Environment.TickCount - failedAt) >= 60000) // Retry each minute
                     {
-                        folder = -1;
-                        Setup.PrepareDataFolder("logs", true);
-                        folder = 1;
+                        folder = -1; // Its own messages are not logged
+                        try
+                        {
+                            Setup.PrepareDataFolder("logs", true);
+                            folder = 1;
+                        }
+                        finally
+                        {
+                            if (folder < 0)
+                            {
+                                folder = 0;
+                                failedAt = Environment.TickCount;
+                            }
+                        }
                     }
-                    if (folder < 0)
+                    if (folder <= 0)
                         return;
                     var info = new FileInfo(Path);
                     if (info.Exists && info.Length > 1000000)
                     {
-                        File.Delete(Path + ".old");
-                        File.Move(Path, Path + ".old");
+                        try
+                        {
+                            File.Delete(Path + ".old");
+                            File.Move(Path, Path + ".old");
+                        }
+                        catch (Exception) // Another program has a file open: keep appending meanwhile
+                        {
+                        }
                     }
                     File.AppendAllText(Path,
                                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + Line(text, 2000) +

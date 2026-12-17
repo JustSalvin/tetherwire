@@ -34,12 +34,13 @@ namespace Tetherwire
         public byte[] Root, Host, Device;
         byte[] identity; // Host PFX protected with machine-scoped DPAPI.
 
+        // iPhone identifiers are hexadecimal, with a dash in recent models. It becomes a file name.
         public static bool ValidId(string s)
         {
             if (String.IsNullOrEmpty(s) || s.Length > 64)
                 return false;
             foreach (char c in s)
-                if (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '-'))
+                if (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f' || c == '-'))
                     return false;
             return true;
         }
@@ -56,10 +57,11 @@ namespace Tetherwire
             string path = PathOf(udid);
             if (!File.Exists(path))
                 return null;
-            Restrict(path); // Failing here is not a damaged record: let the error show
+            Restrict(path); // Failing here or reading is not a damaged record: let the error show
+            byte[] data = File.ReadAllBytes(path);
             try
             {
-                var d = Plist.Read(File.ReadAllBytes(path));
+                var d = Plist.Read(data);
                 r.HostId = (string)d["HostID"];
                 r.Buid = (string)d["SystemBUID"];
                 r.Root = (byte[])d["RootCertificate"];
@@ -69,6 +71,7 @@ namespace Tetherwire
                 // A host key this PC can no longer decrypt makes the record useless: pair again.
                 byte[] key = ProtectedData.Unprotect(r.identity, null, DataProtectionScope.LocalMachine);
                 Array.Clear(key, 0, key.Length);
+                new X509Certificate2(r.Device).Reset(); // So does a damaged certificate
                 return r;
             }
             catch (Exception e)
@@ -100,7 +103,12 @@ namespace Tetherwire
             string path = PathOf(Udid), tmp = Path.Combine(Folder, Path.GetRandomFileName());
             try
             {
-                File.WriteAllBytes(tmp, Plist.Write(d));
+                byte[] data = Plist.Write(d);
+                using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+                {
+                    f.Write(data, 0, data.Length);
+                    f.Flush(true); // On disk before it replaces the record
+                }
                 Restrict(tmp);
                 if (File.Exists(path))
                 {

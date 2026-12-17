@@ -8,6 +8,25 @@ using System.Security.Cryptography;
 
 namespace Tetherwire
 {
+    // A time limit on the monotonic clock, which changes to the PC's clock do not move.
+    struct Deadline
+    {
+        readonly long end;
+
+        public Deadline(int ms)
+        {
+            end = Stopwatch.GetTimestamp() + ms * Stopwatch.Frequency / 1000;
+        }
+
+        public bool Passed { get { return Stopwatch.GetTimestamp() > end; } }
+
+        // Milliseconds left, at least 1 so that it can serve as a timeout.
+        public int Left
+        {
+            get { return (int)Math.Max(1, (end - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency); }
+        }
+    }
+
     // Big-endian fields and checksums of network and usbmux packets.
     static class Bytes
     {
@@ -102,7 +121,7 @@ namespace Tetherwire
                 throw new InvalidDataException(s);
         }
 
-        public static List<ArraySegment<byte>> Split(byte[] b, int size, List<ArraySegment<byte>> list)
+        public static void Split(byte[] b, int size, List<ArraySegment<byte>> list)
         {
             list.Clear();
             Need(b != null && size <= b.Length && size >= Header && size <= Limit, "Invalid NTB size");
@@ -121,7 +140,7 @@ namespace Tetherwire
                 if (offset == 0 && length == 0)
                 {
                     Need(list.Count != 0, "Empty NTB");
-                    return list;
+                    return;
                 }
                 Need(offset >= Header && length >= 14 && length <= end - offset, "Frame outside block");
                 // Ordered frames need one bounds check. Check all previous ranges for out-of-order frames.
@@ -377,7 +396,7 @@ namespace Tetherwire
             return ack;
         }
 
-        internal static byte[] Renewal(Lease a, byte[] id, bool broadcast)
+        internal static byte[] RenewalRequest(Lease a, byte[] id, bool broadcast)
         {
             byte[] b = Discover(a.Mac, id);
             if (!broadcast)
@@ -472,11 +491,15 @@ namespace Tetherwire
                     throw new IOException("USB lease about to expire. Reconnecting.");
                 if (now < next)
                     return false;
-                transaction = new byte[4];
-                using (var rng = RandomNumberGenerator.Create())
-                    rng.GetBytes(transaction);
-                issued = now;
-                packet = Dhcp.Renewal(a, transaction, now >= rebind);
+                if (transaction == null)
+                {
+                    // Retransmissions keep the transaction, so a late answer to an earlier one still counts.
+                    transaction = new byte[4];
+                    using (var rng = RandomNumberGenerator.Create())
+                        rng.GetBytes(transaction);
+                    issued = now; // The lease counts from the first request
+                }
+                packet = Dhcp.RenewalRequest(a, transaction, now >= rebind);
                 long boundary = now < rebind ? rebind : stop;
                 next = Math.Min(boundary, now + Math.Max(5, Math.Min(60, (boundary - now) / 2)));
             }

@@ -2,7 +2,6 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
-using Microsoft.Win32;
 
 namespace Tetherwire
 {
@@ -120,8 +119,9 @@ namespace Tetherwire
             if (tun.Index == 0 || tun.Luid == 0)
                 throw new IOException("Invalid Tetherwire adapter.");
             IpIf r = Get(tun.Index);
-            if (r.Luid != tun.Luid || r.DisableDefault != 0 || r.Forward != 0)
+            if (r.Luid != tun.Luid || r.DisableDefault != 0)
                 throw new IOException("Unexpected Tetherwire adapter configuration.");
+            r.Forward = 0; // On if the PC routes between its adapters
             r.Automatic = 0;
             r.Metric = 1;
             r.Site = 0;
@@ -131,16 +131,21 @@ namespace Tetherwire
             r.DadTransmits = 0;
             Check(SetIpInterfaceEntry(ref r), "Configuring Tetherwire adapter");
             r = Get(tun.Index);
-            if (r.Luid != tun.Luid || r.Mtu != Frames.Mtu || r.Metric != 1 || r.Automatic != 0 || r.DadTransmits != 0)
+            if (r.Luid != tun.Luid || r.Mtu != Frames.Mtu || r.Metric != 1 || r.Automatic != 0 ||
+                r.DadTransmits != 0 || r.Forward != 0)
                 throw new IOException("Windows did not apply the requested metric or MTU.");
             // Windows gives IPv6 Wintun's MTU of 65535. With the Ethernet MTU it fragments large datagrams instead, and
-            // every IPv6 packet fits the send buffer and gets the local refusal. IPv6 may be disabled.
+            // every IPv6 packet fits the send buffer and gets the local refusal. The metric makes the refusal route win
+            // over another adapter's IPv6 default route, as the IPv4 route does. IPv6 may be disabled.
             var v6 = new IpIf { Family = 23, Index = tun.Index };
-            if (GetIpInterfaceEntry(ref v6) == 0 && v6.Luid == tun.Luid && v6.Mtu != Frames.Mtu)
+            if (GetIpInterfaceEntry(ref v6) == 0 && v6.Luid == tun.Luid &&
+                (v6.Mtu != Frames.Mtu || v6.Automatic != 0 || v6.Metric != 1))
             {
                 v6.Mtu = Frames.Mtu;
+                v6.Automatic = 0;
+                v6.Metric = 1;
                 if (SetIpInterfaceEntry(ref v6) != 0)
-                    Log.Write("Could not set the IPv6 MTU of the Tetherwire adapter");
+                    Log.Write("Could not set the IPv6 MTU and metric of the Tetherwire adapter");
             }
         }
 
@@ -151,18 +156,8 @@ namespace Tetherwire
             if (luid == 0 || Get(tun.Index).Luid != luid)
                 throw new IOException("Invalid Tetherwire adapter.");
             Check(ConvertInterfaceLuidToGuid(ref luid, out id), "Adapter GUID");
-            try
-            {
-                var d = new DnsSettings { Version = 1, Flags = 2, NameServer = Dns };
-                Check(SetInterfaceDnsSettings(id, ref d), "Setting DNS");
-            }
-            catch (EntryPointNotFoundException)
-            {
-                // Registry fallback for Windows 10 releases before version 2004.
-                using (var k = Registry.LocalMachine.CreateSubKey(
-                           @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\" +
-                           id.ToString("B"))) k.SetValue("NameServer", Dns);
-            }
+            var d = new DnsSettings { Version = 1, Flags = 2, NameServer = Dns }; // DNS_SETTING_NAMESERVER
+            Check(SetInterfaceDnsSettings(id, ref d), "Setting DNS");
         }
 
         // Install a short-lived IPv4 gateway route or an on-link IPv6 route for local rejection.

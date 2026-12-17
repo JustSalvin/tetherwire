@@ -52,7 +52,10 @@ namespace Tetherwire
         [DllImport("setupapi.dll", SetLastError = true)]
         static extern bool SetupDiCallClassInstaller(uint function, IntPtr set, ref DevInfoData data);
         [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiGetDeviceInstallParamsW(IntPtr set, ref DevInfoData data, byte[] p);
+        [DllImport("setupapi.dll", SetLastError = true)]
         static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        internal const int InstallParamsSize = 584; // SP_DEVINSTALL_PARAMS_W on x64
 
         public enum Result
         {
@@ -131,6 +134,8 @@ namespace Tetherwire
                     if (head.Length < 9 || head[1] != 2)
                         continue;
                     int total = head[2] | head[3] << 8;
+                    if (total < 9)
+                        continue;
                     byte[] c = Descriptor(hub, port, 2, i, Math.Min(total, 4096));
                     if (c.Length < 9)
                         continue;
@@ -178,7 +183,17 @@ namespace Tetherwire
                     if (SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d) &&
                         SetupDiSetClassInstallParamsW(set, ref d, ref p, Marshal.SizeOf(typeof(PropChange))) &&
                         SetupDiCallClassInstaller(0x12, set, ref d))
-                        return true;
+                    {
+                        // Windows accepts the change but defers it when a program holds the device open.
+                        var install = new byte[InstallParamsSize];
+                        BitConverter.GetBytes(InstallParamsSize).CopyTo(install, 0);
+                        if (!SetupDiGetDeviceInstallParamsW(set, ref d, install) ||
+                            (BitConverter.ToInt32(install, 4) & 0x180) == 0) // DI_NEEDRESTART, DI_NEEDREBOOT
+                            return true;
+                        Log.Write("Restarting " + Devices.Kind(id) + ": Windows applies the change at the next " +
+                                  "connection");
+                        return false;
+                    }
                     err = Marshal.GetLastWin32Error(); // Before the cleanup changes it
                 }
                 finally
@@ -261,8 +276,10 @@ namespace Tetherwire
                     throw new OperationCanceledException();
                 if (!SuspendFilters(id, "UpperFilters", SavedUpperFilters, AppleUpper))
                     return false;
-                if (Restart(id))
-                    Log.Write("Restarted pairing interface");
+                if (!Restart(id))
+                    throw new IOException("Disconnect and reconnect your iPhone to finish preparing its pairing " +
+                                          "interface.");
+                Log.Write("Restarted pairing interface");
                 return true;
             }
         }
@@ -276,60 +293,62 @@ namespace Tetherwire
         }
 
         // If the device's filter list includes remove[0], save the list in Device Parameters under saved and
-        // take out every filter in remove. Reset restores the saved list. False if nothing changed.
+        // take out every filter in remove. Reset restores the saved list. False if nothing changed. Callers hold Gate
+        // until the device restarts.
         static bool SuspendFilters(string id, string list, string saved, string[] remove)
         {
-            lock (Gate)
+            using (var dev = Registry.LocalMachine.OpenSubKey(Devices.EnumKey + id, true))
             {
-                using (var dev = Registry.LocalMachine.OpenSubKey(Devices.EnumKey + id, true))
+                if (dev == null)
+                    return false;
+                var filters = dev.GetValue(list) as string[];
+                if (filters == null || !Array.Exists(filters, f => Same(f, remove[0])))
+                    return false;
+                CheckOpen();
+                var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
+                using (var p = dev.CreateSubKey("Device Parameters"))
                 {
-                    if (dev == null)
-                        return false;
-                    var filters = dev.GetValue(list) as string[];
-                    if (filters == null || !Array.Exists(filters, f => Same(f, remove[0])))
-                        return false;
-                    CheckOpen();
-                    var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
-                    using (var p = dev.CreateSubKey("Device Parameters"))
+                    // An earlier backup holds the original list (Windows may have restored only part of it);
+                    // add what was installed since.
+                    var earlier = p.GetValue(saved) as string[];
+                    bool backup = earlier == null;
+                    p.SetValue(saved, backup ? filters : Merge(earlier, filters, remove),
+                               RegistryValueKind.MultiString);
+                    try
                     {
-                        // An earlier backup holds the original list (Windows may have restored only part of it);
-                        // add what was installed since.
-                        var earlier = p.GetValue(saved) as string[];
-                        bool backup = earlier == null;
-                        p.SetValue(saved, backup ? filters : Merge(earlier, filters, remove),
-                                   RegistryValueKind.MultiString);
-                        try
-                        {
-                            if (rest.Length == 0)
-                                dev.DeleteValue(list);
-                            else
-                                dev.SetValue(list, rest, RegistryValueKind.MultiString);
-                        }
-                        catch
-                        {
-                            // The filters are unchanged: a backup left behind would mark them as suspended.
-                            if (backup)
-                                p.DeleteValue(saved, false);
-                            throw;
-                        }
+                        if (rest.Length == 0)
+                            dev.DeleteValue(list);
+                        else
+                            dev.SetValue(list, rest, RegistryValueKind.MultiString);
                     }
-                    Log.Write("Suspended filter " + remove[0] + " on " + Devices.Kind(id));
-                    return true;
+                    catch
+                    {
+                        // The filters are unchanged: a backup left behind would mark them as suspended.
+                        if (backup)
+                            p.DeleteValue(saved, false);
+                        throw;
+                    }
                 }
+                Log.Write("Suspended filter " + remove[0] + " on " + Devices.Kind(id));
+                return true;
             }
         }
 
-        // The original list with the filters this app removes in their places; the current list decides the others,
-        // so a filter another installer added or removed meanwhile stays as it is.
+        // The current list, with each filter this app removed put back after its nearest original predecessor still
+        // there. The current list decides the others, so a filter that another installer added, removed or moved
+        // meanwhile stays as it is.
         internal static string[] Merge(string[] original, string[] current, string[] removed)
         {
-            var result = new List<string>();
+            var result = new List<string>(current);
+            int at = 0; // After the last original filter seen
             foreach (string filter in original)
-                if (Array.Exists(removed, f => Same(f, filter)) || Array.Exists(current, f => Same(f, filter)))
-                    result.Add(filter);
-            foreach (string filter in current)
-                if (!result.Exists(f => Same(f, filter)))
-                    result.Add(filter);
+            {
+                int found = result.FindIndex(f => Same(f, filter));
+                if (found >= 0)
+                    at = found + 1;
+                else if (Array.Exists(removed, f => Same(f, filter)))
+                    result.Insert(at++, filter);
+            }
             return result.ToArray();
         }
 
@@ -410,7 +429,14 @@ namespace Tetherwire
                 var original = parameters.GetValue(saved) as string[];
                 if (original == null)
                     return 0;
-                dev.SetValue(list, Merge(original, dev.GetValue(list) as string[] ?? new string[0], removed),
+                // A filter whose driver was uninstalled meanwhile would stop the device from starting.
+                var installed = Array.FindAll(removed, f =>
+                {
+                    using (var service = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" +
+                                                                          f))
+                        return service != null;
+                });
+                dev.SetValue(list, Merge(original, dev.GetValue(list) as string[] ?? new string[0], installed),
                              RegistryValueKind.MultiString);
                 parameters.DeleteValue(saved);
                 return 1;

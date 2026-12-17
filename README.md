@@ -14,7 +14,7 @@ Actual speed depends on the phone, cellular network and USB connection.
 
 ## Requirements
 
-- Windows 10 or 11, x64, with .NET Framework 4.8 and administrator access.
+- Windows 10 (version 2004 or later) or 11, x64, with .NET Framework 4.8 and administrator access.
 - One unlocked iPhone, a USB data cable and a mobile plan with Personal Hotspot.
   A USB 2 cable, like the one in the iPhone's box, limits the speed to about
   300 Mbit/s. iPhones with a USB 3 port (Pro models since the iPhone 15 Pro)

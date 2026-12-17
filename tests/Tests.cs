@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
@@ -116,7 +117,8 @@ static class Tests
         PutLE16(block, 28, 3136);
         for (int i = 0; i < 3; i++)
             PutLE16(block, 22 + 4 * i, 1514);
-        Check(Ncm.Split(block, block.Length, frames).Count == 3, "Unsorted frame offsets");
+        Ncm.Split(block, block.Length, frames);
+        Check(frames.Count == 3, "Unsorted frame offsets");
         foreach (int offset in new[] { 107, 108, 1610, 1622, 3135, 3137 })
         {
             PutLE16(block, 28, offset);
@@ -132,11 +134,15 @@ static class Tests
         var flows = new PacketFilter.FlowTable(100, 10);
         Check(!flows.Allow(1, true, 1, PacketFilter.Keep), "Unknown flow");
         Check(flows.Allow(1, false, 1, PacketFilter.Keep), "Open flow");
-        Check(flows.Allow(1, true, 1, PacketFilter.Close), "Closing reply");
+        Check(flows.Allow(1, true, 1, PacketFilter.Reset), "Reset reply");
         Check(!flows.Allow(1, true, 11, PacketFilter.Keep), "Expired flow");
-        Check(flows.Allow(1, false, 20, PacketFilter.Close), "Closing flow");
-        Check(flows.Allow(1, false, 20, PacketFilter.Reopen), "Reopen flow");
-        Check(flows.Allow(1, true, 35, PacketFilter.Keep), "Reply after reopen");
+        Check(flows.Allow(1, false, 20, PacketFilter.FinOut) && flows.Allow(1, true, 50, PacketFilter.Keep),
+              "Half-closed flow keeps its lifetime");
+        Check(flows.Allow(1, true, 50, PacketFilter.FinIn) && !flows.Allow(1, true, 61, PacketFilter.Keep),
+              "FINs in both directions close the flow");
+        Check(flows.Allow(1, false, 70, PacketFilter.Reset), "Closing flow");
+        Check(flows.Allow(1, false, 70, PacketFilter.Reopen), "Reopen flow");
+        Check(flows.Allow(1, true, 85, PacketFilter.Keep), "Reply after reopen");
 
         // A full table loses its oldest eighth, and only that, even when every flow has the same age.
         var full = new PacketFilter.FlowTable(1000000, 1000000);
@@ -179,22 +185,6 @@ static class Tests
         src.CopyTo(b, 12);
         dst.CopyTo(b, 16);
         return b;
-    }
-
-    // A large ping reply comes in fragments; the later ones carry no ICMP header and pass only from a peer
-    // this PC contacted.
-    static void EchoFragments()
-    {
-        byte[] local = { 172, 20, 10, 2 }, peer = { 9, 9, 9, 9 }, other = { 1, 1, 1, 1 };
-        var filter = new PacketFilter(new Lease { Ip = local });
-        var request = Ip4(1, local, peer, 0, 28);
-        request[20] = 8; // Echo request
-        var tail = Ip4(1, peer, local, 185, 548); // Second fragment, offset 1480 bytes
-        Check(filter.Accept(tail, 0, tail.Length, true) == 0, "Fragment from a peer never contacted");
-        Check(filter.Accept(request, 0, request.Length, false) == 28, "Outgoing echo request");
-        Check(filter.Accept(tail, 0, tail.Length, true) == 548, "Later fragment of the echo reply");
-        var stray = Ip4(1, other, local, 185, 548);
-        Check(filter.Accept(stray, 0, stray.Length, true) == 0, "Fragment from another peer");
     }
 
     // The receive thread waits for the filter lock while the send thread refreshes the same flow with a
@@ -324,7 +314,7 @@ static class Tests
         var all = new byte[] { 255, 255, 255, 255, 255, 255 };
         foreach (bool broadcast in new[] { false, true })
         {
-            var r = Dhcp.Renewal(lease, Xid, broadcast);
+            var r = Dhcp.RenewalRequest(lease, Xid, broadcast);
             Check(Bytes.Same(r, 0, broadcast ? all : PhoneMac) && Bytes.Same(r, 6, ClientMac) &&
                   Bytes.Same(r, 30, broadcast ? Bytes.Copy(all, 0, 4) : Lease.Phone) &&
                   Bytes.Same(r, 26, lease.Ip) && Bytes.Same(r, 54, lease.Ip) && Bytes.Same(r, 46, Xid) &&
@@ -353,7 +343,8 @@ static class Tests
         Check(!r.Tick(1799, send, update) && sent.Count == 0 && r.Left(1799) == 1796, "No renewal before T1");
         Check(!r.Tick(1800, send, update) && sent.Count == 1 && Bytes.Same(sent[0], 0, PhoneMac), "Unicast at T1");
         Check(!r.Tick(1859, send, update) && sent.Count == 1, "Wait before retry");
-        Check(!r.Tick(1860, send, update) && sent.Count == 2 && Bytes.Same(sent[1], 0, PhoneMac), "Retry");
+        Check(!r.Tick(1860, send, update) && sent.Count == 2 && Bytes.Same(sent[1], 0, PhoneMac) &&
+              Bytes.Same(sent[1], 46, Bytes.Copy(sent[0], 46, 4)), "Retry with the same transaction");
         Check(!r.Tick(3150, send, update) && sent.Count == 3 && sent[2][0] == 255 && sent[2][30] == 255,
               "Broadcast at T2");
         Check(Throws(() => r.Tick(3595, send, update)) && sent.Count == 3 && updated == -1, "Expiry");
@@ -514,8 +505,7 @@ static class Tests
         public readonly List<int> Lengths = new List<int>();
         public bool Complete = true;
         public int Aborts;
-        public ManualResetEvent Hold; // Set: writes stay pending until an abort
-        public readonly ManualResetEvent Waiting = new ManualResetEvent(false); // A write waits on Hold
+        public ManualResetEvent Hold, Waiting; // With Hold, writes stay pending until an abort and set Waiting
         public void Submit(Transfer s, bool input)
         {
             Lengths.Add(s.Count);
@@ -588,7 +578,7 @@ static class Tests
     // A stop ends a write blocked on a full queue, from the thread that requests the stop.
     static void StopInterruptsWrites()
     {
-        var pipe = new FakePipe { Hold = new ManualResetEvent(false) };
+        var pipe = new FakePipe { Hold = new ManualResetEvent(false), Waiting = new ManualResetEvent(false) };
         var frame = new byte[100];
         using (var tx = new Transfers(pipe, false, 2, 1024))
         {
@@ -618,33 +608,93 @@ static class Tests
         pipe.Waiting.Dispose();
     }
 
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr guid, IntPtr owner);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiGetDeviceInstallParamsW(IntPtr set, IntPtr data, byte[] p);
+    [DllImport("setupapi.dll")]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+    // Windows accepts the install parameters only with their exact size.
+    static void InstallParams()
+    {
+        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            Func<int, bool> read = size =>
+            {
+                var p = new byte[UsbMode.InstallParamsSize];
+                BitConverter.GetBytes(size).CopyTo(p, 0);
+                return SetupDiGetDeviceInstallParamsW(set, IntPtr.Zero, p);
+            };
+            Check(read(UsbMode.InstallParamsSize) && !read(UsbMode.InstallParamsSize - 8), "Install parameters size");
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+
     // Only the filters the app removed come back; the current list decides the others.
     static void FilterRestore()
     {
         string[] apple = { "AppleKmdfFilter", "WUDFRd" };
         Check(String.Join(",", UsbMode.Merge(new[] { "WUDFRd", "Uninstalled", "AppleKmdfFilter" }, new[] { "Added" },
                                              apple)) == "WUDFRd,AppleKmdfFilter,Added", "Only removed filters restored");
-        // A second suspension after a driver update added WUDFRd: the backup gains it, and Reset restores both.
-        string[] backup = UsbMode.Merge(new[] { "AppleKmdfFilter" }, new[] { "AppleKmdfFilter", "WUDFRd" }, apple);
-        Check(String.Join(",", UsbMode.Merge(backup, new string[0], apple)) == "AppleKmdfFilter,WUDFRd",
-              "Filters added between two suspensions restored");
+        // A second suspension after a driver update added WUDFRd first: the backup gains it, in its place.
+        string[] backup = UsbMode.Merge(new[] { "AppleKmdfFilter" }, new[] { "WUDFRd", "AppleKmdfFilter" }, apple);
+        Check(String.Join(",", UsbMode.Merge(backup, new string[0], apple)) == "WUDFRd,AppleKmdfFilter",
+              "Filters added between two suspensions restored in order");
+        // A removed filter goes back after its original predecessor, before a filter that followed it; filters
+        // another installer moved keep their new order.
+        Check(String.Join(",", UsbMode.Merge(new[] { "AppleKmdfFilter", "X" }, new[] { "X" }, apple)) ==
+              "AppleKmdfFilter,X", "Restored before an existing filter");
+        Check(String.Join(",", UsbMode.Merge(new[] { "X", "AppleKmdfFilter", "Y" }, new[] { "Y", "X" }, apple)) ==
+              "Y,X,AppleKmdfFilter", "Moved filters keep their order");
     }
 
-    // A fragmented UDP reply from another peer on an active local port: its later fragments get in too.
-    static void UdpFragments()
+    // Later fragments carry no ports: they pass only after the first fragment of the same datagram did.
+    static void Fragments()
     {
         byte[] local = { 172, 20, 10, 2 }, server = { 9, 9, 9, 9 }, other = { 1, 1, 1, 1 };
         var filter = new PacketFilter(new Lease { Ip = local });
+        Func<int, byte[], int, int, byte[]> fragment = (proto, from, offset, id) =>
+        {
+            var f = Ip4(proto, from, local, offset, offset == 0x2000 ? 1500 : 548); // First: offset 0, more fragments
+            f[4] = (byte)(id >> 8);
+            f[5] = (byte)id;
+            return f;
+        };
+        Func<byte[], int> accept = f => filter.Accept(f, 0, f.Length, true);
+
+        var ping = Ip4(1, local, server, 0, 28);
+        ping[20] = 8; // Echo request
+        Check(accept(fragment(1, server, 185, 7)) == 0, "Fragment of a datagram never seen");
+        Check(filter.Accept(ping, 0, ping.Length, false) == 28, "Outgoing echo request");
+        Check(accept(fragment(1, server, 185, 7)) == 0, "Fragment before its first fragment");
+        Check(accept(fragment(1, server, 0x2000, 7)) == 1500 && accept(fragment(1, server, 185, 7)) == 548,
+              "Fragmented echo reply");
+        Check(accept(fragment(1, server, 185, 8)) == 0, "Fragment of another datagram");
+        Check(accept(fragment(1, other, 185, 7)) == 0, "Fragment from another peer");
+
+        // A UDP reply from another peer on an active local port.
         var request = Ip4(17, local, server, 0, 28);
         request[20] = 0x13; request[21] = 0x88; request[22] = 0; request[23] = 53; // 5000 -> 53
         request[25] = 8; // UDP length
-        var first = Ip4(17, other, local, 0x2000, 1480); // More fragments
-        first[20] = 0; first[21] = 53; first[22] = 0x13; first[23] = 0x88;
-        var tail = Ip4(17, other, local, 185, 548);
-        Check(filter.Accept(tail, 0, tail.Length, true) == 0, "UDP fragment before any request");
         Check(filter.Accept(request, 0, request.Length, false) == 28, "Outgoing UDP request");
-        Check(filter.Accept(first, 0, first.Length, true) == 1480 && filter.Accept(tail, 0, tail.Length, true) == 548,
-              "Fragmented UDP reply from another peer");
+        var first = fragment(17, other, 0x2000, 9);
+        first[20] = 0; first[21] = 53; first[22] = 0x13; first[23] = 0x88;
+        first[24] = 2008 >> 8; first[25] = 2008 & 255; // UDP length of the whole datagram
+        Check(accept(first) == 1500 && accept(fragment(17, other, 185, 9)) == 548, "Fragmented UDP reply");
+
+        // A TCP reply on a known flow.
+        var syn = Ip4(6, local, server, 0, 40);
+        syn[20] = 0x13; syn[21] = 0x89; syn[22] = 1; syn[23] = 187; syn[32] = 0x50; syn[33] = 2; // 5001 -> 443 SYN
+        Check(filter.Accept(syn, 0, syn.Length, false) == 40, "Outgoing TCP SYN");
+        var segment = fragment(6, server, 0x2000, 10);
+        segment[20] = 1; segment[21] = 187; segment[22] = 0x13; segment[23] = 0x89; segment[32] = 0x50;
+        segment[33] = 0x10; // ACK
+        Check(accept(segment) == 1500 && accept(fragment(6, server, 185, 10)) == 548, "Fragmented TCP segment");
     }
 
     static void ZeroLengthPackets()
@@ -780,7 +830,6 @@ static class Tests
         ZeroLengthPackets();
         IndependentRestore();
         FilterClockRace();
-        EchoFragments();
         PendingReads();
         AppleServiceMessages();
         Frames();
@@ -792,7 +841,8 @@ static class Tests
         CancelledWrites();
         StopInterruptsWrites();
         FilterRestore();
-        UdpFragments();
+        InstallParams();
+        Fragments();
         PropertyListDepth();
         DataFolderLinks();
         using (var key = new RSACng(2048))

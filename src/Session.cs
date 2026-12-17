@@ -25,9 +25,23 @@ namespace Tetherwire
                         return;
                     }
                     stopped.Set();
-                    if (interrupt != null)
-                        interrupt();
+                    Run(interrupt);
                 }
+            }
+        }
+
+        // Setting Stop never fails: the threads that set it are cleaning up.
+        static void Run(Action action)
+        {
+            if (action == null)
+                return;
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                Log.Write("Stop: " + Log.Describe(e));
             }
         }
 
@@ -45,7 +59,7 @@ namespace Tetherwire
             {
                 interrupt = action;
                 if (stopped.IsSet)
-                    action();
+                    Run(action);
             }
             return new Registration(action);
         }
@@ -151,13 +165,18 @@ namespace Tetherwire
             // A stop cancels the USB send queue at once: a thread waiting for room in it may hold the writer lock
             // that the receive loop needs before it can notice the stop.
             IDisposable cancel = null;
-            var control = new Thread(() => Guard(() => Control(online))) { IsBackground = true, Name = "Session monitor" };
-            var sender = new Thread(() => Guard(Outbound)) { IsBackground = true, Name = "USB send" };
+            var threads = new List<Thread>(); // Started
             try
             {
                 cancel = SessionStop.Interrupt(queue.Cancel);
-                sender.Start();
-                control.Start();
+                foreach (var thread in new[] { new Thread(() => Guard(Outbound)) { Name = "USB send" },
+                                               new Thread(() => Guard(() => Control(online))) {
+                                                   Name = "Session monitor" } })
+                {
+                    thread.IsBackground = true;
+                    thread.Start();
+                    threads.Add(thread);
+                }
                 Action<byte[], int> process = Incoming;
                 while (!SessionStop.Stop)
                 {
@@ -173,9 +192,8 @@ namespace Tetherwire
             {
                 Interlocked.CompareExchange(ref failure, new OperationCanceledException(), null);
                 SessionStop.Stop = true;
-                foreach (var thread in new[] { control, sender })
-                    if (thread.ThreadState != System.Threading.ThreadState.Unstarted)
-                        thread.Join();
+                foreach (var thread in threads)
+                    thread.Join();
                 if (cancel != null)
                     cancel.Dispose();
             }
@@ -289,10 +307,13 @@ namespace Tetherwire
         // Watch USB progress and renew the lease and routes.
         void Control(Action<Session> online)
         {
+            if (SessionStop.Stop)
+                return;
             int lifetime = Math.Min(120, renewal.Left(Now));
             using (var route = new Routes.Default(tun, lifetime, false))
             using (var block6 = Routes.Default.Optional(tun, lifetime))
             {
+                bool refresh6 = block6 != null;
                 online(this);
                 Action<byte[]> dhcp = packet => Send(packet, packet.Length);
                 long refresh = Now + 45, check = Now + 4, lastSeen = Now, seen = Volatile.Read(ref progress);
@@ -306,7 +327,7 @@ namespace Tetherwire
                         lastSeen = now;
                     }
                     else if (now - lastSeen > 10)
-                        throw new IOException("USB receive stalled.");
+                        throw new IOException("The receive loop stopped for 10 s.");
                     if (now >= check)
                     {
                         if (!Devices.IsPresent(device))
@@ -320,8 +341,18 @@ namespace Tetherwire
                     {
                         int life = Math.Max(1, Math.Min(120, renewal.Left(now)));
                         route.Refresh(life);
-                        if (block6 != null)
-                            block6.Refresh(life);
+                        if (refresh6)
+                        {
+                            try
+                            {
+                                block6.Refresh(life);
+                            }
+                            catch (Exception e) // Optional, as when it is created: IPv4 still works
+                            {
+                                Log.Write("IPv6 route: " + Log.Describe(e));
+                                refresh6 = false;
+                            }
+                        }
                         refresh = now + 45;
                     }
                 }

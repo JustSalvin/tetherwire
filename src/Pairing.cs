@@ -121,7 +121,7 @@ namespace Tetherwire
             {
                 mux = new Mux(path);
             }
-            catch (Win32Exception e)
+            catch (Win32Exception e) // The interface did not open; handshake errors are IOExceptions
             {
                 Log.Write("Skipped pairing: " + Log.Describe(e));
                 return null;
@@ -147,7 +147,8 @@ namespace Tetherwire
             var ld = new Lockdown(c);
             var r = ld.Call(Req("QueryType"));
             if (Str(r, "Type") != "com.apple.mobile.lockdown")
-                throw new IOException("iPhone lockdown service unavailable (" + Str(r, "Type") + ").");
+                throw new IOException("iPhone lockdown service unavailable (" + (Str(r, "Type") ?? Str(r, "Error")) +
+                                      ").");
             var q = Req("GetValue");
             q["Key"] = "UniqueDeviceID";
             string udid = Str(ld.Call(q), "Value");
@@ -193,7 +194,7 @@ namespace Tetherwire
             record["SystemBUID"] = rec.Buid;
             var options = new Dictionary<string, object>();
             options["ExtendedPairingErrors"] = true;
-            DateTime start = DateTime.UtcNow;
+            var patience = new Deadline(180000);
             string last = null;
             while (true)
             {
@@ -221,11 +222,11 @@ namespace Tetherwire
                 else if (err == "PasswordProtected")
                     show(DeviceMonitor.Unlock, "Unlock your iPhone to see the trust request.");
                 else if (err == "UserDeniedPairing")
-                    throw new PairingDenied();
+                    throw new ReconnectRequired(DeviceMonitor.Declined);
                 else
                     throw new IOException("The iPhone rejected pairing: " + err);
-                if ((DateTime.UtcNow - start).TotalMinutes > 3)
-                    throw new TimeoutException("No response from the iPhone. Reconnect it to try again.");
+                if (patience.Passed) // Asking again would show a new request to a user who is not there
+                    throw new ReconnectRequired(DeviceMonitor.NoAnswer);
                 if (SessionStop.WaitForStop(2000))
                     throw new OperationCanceledException();
             }
@@ -247,13 +248,25 @@ namespace Tetherwire
             // Only a session authenticated with the key the iPhone gave when it trusted this PC.
             if (String.IsNullOrEmpty(session) || !(ssl is bool && (bool)ssl))
                 throw new IOException("The iPhone did not offer an encrypted session.");
+            bool mismatch = false;
             using (var cert = rec.Identity())
             using (var device = new X509Certificate2(rec.Device))
             using (var tls = new SslStream(new Bounded(plain, 30), true,
-                (sender, peer, chain, errors) => PairingRecord.MatchesDevice(device, peer),
+                (sender, peer, chain, errors) => !(mismatch = !PairingRecord.MatchesDevice(device, peer)),
                 (sender, host, list, remote, issuers) => cert))
             {
-                tls.AuthenticateAsClient("iPhone", new X509CertificateCollection { cert }, SslProtocols.Tls12, false);
+                try
+                {
+                    tls.AuthenticateAsClient("iPhone", new X509CertificateCollection { cert }, SslProtocols.Tls12,
+                                             false);
+                }
+                catch (AuthenticationException e)
+                {
+                    if (mismatch)
+                        throw new IOException("The iPhone's key does not match the one saved when it trusted this " +
+                                              "PC.", e);
+                    throw;
+                }
                 Log.Write("Opened iPhone session (" + tls.SslProtocol + ")");
                 StopSession(new Lockdown(tls), session);
             }
@@ -277,9 +290,14 @@ namespace Tetherwire
         }
     }
 
-    sealed class PairingDenied : IOException
+    // The trust request was declined or not answered: a new one waits until the iPhone is reconnected.
+    sealed class ReconnectRequired : IOException
     {
-        public PairingDenied() : base(DeviceMonitor.Replug) {}
+        public readonly string Status;
+        public ReconnectRequired(string status) : base(DeviceMonitor.Replug)
+        {
+            Status = status;
+        }
     }
 
     // Lockdown frames carry a four-byte big-endian length followed by a property list.
@@ -299,7 +317,7 @@ namespace Tetherwire
             Buffer.BlockCopy(x, 0, b, 4, x.Length);
             s.Write(b, 0, b.Length);
             s.Flush();
-            var deadline = DateTime.UtcNow.AddSeconds(30); // A device that trickles bytes cannot hold the worker
+            var deadline = new Deadline(30000); // A device that trickles bytes cannot hold the worker
             byte[] head = Exactly(s, 4, deadline);
             int len = Bytes.U32(head, 0);
             if (len <= 0 || len > 1 << 20)
@@ -307,48 +325,68 @@ namespace Tetherwire
             return Plist.Read(Exactly(s, len, deadline));
         }
 
-        internal static byte[] Exactly(Stream s, int n, DateTime deadline)
+        internal static byte[] Exactly(Stream s, int n, Deadline deadline)
         {
             var b = new byte[n];
-            for (int got = 0; got < n;)
+            int timeout = s.CanTimeout ? s.ReadTimeout : 0;
+            try
             {
-                if (SessionStop.Stop)
-                    throw new OperationCanceledException();
-                if (DateTime.UtcNow > deadline)
-                    throw new TimeoutException("The iPhone answered too slowly.");
-                int r = s.Read(b, got, n - got);
-                if (r <= 0)
-                    throw new IOException("The connection to the iPhone closed.");
-                got += r;
+                for (int got = 0; got < n;)
+                {
+                    if (SessionStop.Stop)
+                        throw new OperationCanceledException();
+                    if (deadline.Passed)
+                        throw new TimeoutException("The iPhone answered too slowly.");
+                    if (timeout > 0)
+                        s.ReadTimeout = Math.Min(timeout, deadline.Left); // No read past the deadline
+                    int r = s.Read(b, got, n - got);
+                    if (r <= 0)
+                        throw new IOException("The connection to the iPhone closed.");
+                    got += r;
+                }
+            }
+            finally
+            {
+                if (timeout > 0)
+                    s.ReadTimeout = timeout;
             }
             return b;
         }
     }
 
-    // Reads stop after a deadline: the TLS negotiation reads many times, each with its own timeout.
+    // One deadline for all the reads and writes of the TLS negotiation, which reads many times.
     sealed class Bounded : Stream
     {
         readonly Stream s;
-        readonly Stopwatch time = Stopwatch.StartNew();
-        readonly int limit;
+        readonly Deadline deadline;
+        readonly int timeout; // Of each read of s, 0 if it has none
 
         public Bounded(Stream s, int seconds)
         {
             this.s = s;
-            limit = seconds * 1000;
+            deadline = new Deadline(seconds * 1000);
+            timeout = s.CanTimeout ? s.ReadTimeout : 0;
+        }
+
+        void Check()
+        {
+            if (SessionStop.Stop)
+                throw new OperationCanceledException();
+            if (deadline.Passed)
+                throw new TimeoutException("The iPhone answered too slowly.");
         }
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            if (SessionStop.Stop)
-                throw new OperationCanceledException();
-            if (time.ElapsedMilliseconds > limit)
-                throw new TimeoutException("The iPhone answered too slowly.");
+            Check();
+            if (timeout > 0)
+                s.ReadTimeout = Math.Min(timeout, deadline.Left);
             return s.Read(buffer, offset, count);
         }
 
         public override void Write(byte[] buffer, int offset, int count)
         {
+            Check();
             s.Write(buffer, offset, count);
         }
 

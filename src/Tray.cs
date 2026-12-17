@@ -36,7 +36,8 @@ namespace Tetherwire
             {
                 if (!SetDefaultDllDirectories(0x800))
                     throw new Win32Exception();
-                // A crash still restores Apple's USB settings; otherwise they wait for the next start.
+                // An error on the interface thread ends Application.Run (see below). One on another thread still
+                // restores Apple's USB settings; otherwise they would wait for the next start.
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) =>
                 {
@@ -59,14 +60,24 @@ namespace Tetherwire
                         return;
                     }
                     Setup.HoldImage();
+                    Setup.UpdateAutostartCopy();
                     Tunnel.CheckLayout();
                     using (var tray = new Tray())
-                        Application.Run(tray);
+                    {
+                        try
+                        {
+                            Application.Run(tray);
+                        }
+                        finally
+                        {
+                            tray.Quit(); // Every way out restores Apple's settings and stops the worker
+                        }
+                    }
                 }
             }
             catch (Exception e)
             {
-                Log.Write("Startup failed: " + Log.Describe(e));
+                Log.Write("Stopped: " + Log.Describe(e));
                 MessageBox.Show(Log.Describe(e), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -344,7 +355,7 @@ namespace Tetherwire
             else
                 lastSession = null;
             Icon[] old = DrawIcons();
-            Icon next = on ? online : monitor.MissingDriver != null || s.StartsWith(DeviceMonitor.Retrying) ? warning : offline;
+            Icon next = on ? online : monitor.MissingDriver != null || s.StartsWith(DeviceMonitor.Retrying, StringComparison.Ordinal) ? warning : offline;
             if (icon.Icon != next)
                 icon.Icon = next;
             if (old != null)
@@ -503,9 +514,9 @@ namespace Tetherwire
                 if (!Log.Ready)
                     throw new IOException("The log folder is unavailable.");
                 // Explorer hands the file to the desktop shell, which opens it without administrator rights.
-                Process.Start(new ProcessStartInfo(
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                    "\"" + Log.Path + "\"") { UseShellExecute = false });
+                using (Process.Start(new ProcessStartInfo(
+                           Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                           "\"" + Log.Path + "\"") { UseShellExecute = false })) {}
             }
             catch (Exception e)
             {
@@ -527,15 +538,16 @@ namespace Tetherwire
             }
         }
 
-        void Quit()
+        internal void Quit()
         {
             if (closing)
                 return;
             closing = true;
             tick.Stop();
             icon.Text = App.Title + " - closing";
-            RestoreApple(); // First: Windows may end the process while the worker stops
-            monitor.Quit();
+            monitor.Quit(); // First no new work, such as a driver installation, starts
+            RestoreApple(); // Then at once: Windows may end the process while the worker stops
+            monitor.Join();
             icon.Visible = false;
             ExitThread();
         }

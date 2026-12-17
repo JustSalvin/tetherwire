@@ -8,17 +8,21 @@ namespace Tetherwire
     {
         readonly byte[] local;
         readonly object gate = new object();
+        // fragments: inbound datagrams whose first fragment was accepted, by peer, protocol and IP identification.
         readonly FlowTable flows = new FlowTable(7200000, 60000), udp = new FlowTable(180000, 180000),
                            localPorts = new FlowTable(180000, 180000), echo = new FlowTable(30000, 30000),
-                           peers = new FlowTable(180000, 180000);
+                           fragments = new FlowTable(30000, 30000);
         const int Capacity = 65536;
-        internal const int Keep = 0, Close = 1, Reopen = 2;
+        // Marks: a TCP reset closes a flow; so do FINs in both directions, since after one FIN the other side
+        // may still send. A new outbound SYN reopens it.
+        internal const int Keep = 0, Reset = 1, FinOut = 2, FinIn = 4, Reopen = 8;
         internal sealed class FlowTable
         {
             struct Entry
             {
                 public int When;
-                public bool Closing;
+                public int Marks; // Reset, FinOut and FinIn seen
+                public bool Closing { get { return (Marks & Reset) != 0 || Marks == (FinOut | FinIn); } }
             }
             readonly int lifetime, closing;
             readonly Dictionary<ulong, Entry> entries = new Dictionary<ulong, Entry>();
@@ -40,11 +44,11 @@ namespace Tetherwire
                 {
                     if (Alive(e, now))
                     {
-                        bool closingNow = mark == Close || (mark == Keep && e.Closing);
-                        if (e.When != now || e.Closing != closingNow)
+                        int marks = mark == Reopen ? 0 : e.Marks | mark;
+                        if (e.When != now || e.Marks != marks)
                         {
                             e.When = now;
-                            e.Closing = closingNow;
+                            e.Marks = marks;
                             entries[key] = e;
                         }
                         return true;
@@ -55,7 +59,7 @@ namespace Tetherwire
                     return false;
                 if (unchecked((uint)(now - cleaned)) >= 30000 || entries.Count >= Capacity)
                     Clean(now);
-                entries.Add(key, new Entry { When = now, Closing = mark == Close });
+                entries.Add(key, new Entry { When = now, Marks = mark == Reopen ? 0 : mark });
                 return true;
             }
             void Clean(int now)
@@ -95,6 +99,12 @@ namespace Tetherwire
             return (uint)Bytes.U32(b, at);
         }
 
+        // An inbound datagram: source address, protocol and IP identification.
+        static ulong Datagram(byte[] b, int ip)
+        {
+            return ((ulong)Addr(b, ip + 12) << 32) | ((ulong)b[ip + 9] << 16) | (uint)Bytes.U16(b, ip + 4);
+        }
+
         public static bool Public(byte[] b, int at)
         {
             int x = b[at], y = b[at + 1], z = b[at + 2];
@@ -128,8 +138,10 @@ namespace Tetherwire
                 if (proto == 6 && !error)
                 {
                     int f = b[tp + 13];
-                    if ((f & 5) != 0)
-                        mark = Close; // FIN or RST
+                    if ((f & 4) != 0)
+                        mark = Reset;
+                    else if ((f & 1) != 0)
+                        mark = input ? FinIn : FinOut;
                     else if (!input && (f & 18) == 2)
                         mark = Reopen; // New outbound SYN
                 }
@@ -143,30 +155,21 @@ namespace Tetherwire
                 // Read the clock under the lock. A reply that waited here while the send thread refreshed
                 // the flow would otherwise look 49 days old, and the flow would be dropped.
                 int now = Environment.TickCount;
+                bool ok;
                 if (proto == 6)
+                    ok = flows.Allow(key, reply, now, mark);
+                else if (proto == 1)
+                    ok = echo.Allow(key, reply, now, Keep);
+                else if (!reply)
                 {
-                    if (!reply)
-                        peers.Allow(peer, false, now, Keep);
-                    return flows.Allow(key, reply, now, mark);
+                    localPorts.Allow(ports >> 16, false, now, Keep);
+                    ok = udp.Allow(key, false, now, Keep);
                 }
-                if (proto == 1)
-                {
-                    if (!reply)
-                        peers.Allow(peer, false, now, Keep);
-                    return echo.Allow(key, reply, now, Keep);
-                }
-                ulong port = ports >> 16; // Local port
-                if (!reply)
-                {
-                    peers.Allow(peer, false, now, Keep);
-                    localPorts.Allow(port, false, now, Keep);
-                    return udp.Allow(key, false, now, Keep);
-                }
-                if (!udp.Allow(key, true, now, Keep) && (error || !localPorts.Allow(port, true, now, Keep)))
-                    return false;
-                if (more)
-                    peers.Allow(peer, false, now, Keep); // Its later fragments carry no ports: they need the peer
-                return true;
+                else
+                    ok = udp.Allow(key, true, now, Keep) || !error && localPorts.Allow(ports >> 16, true, now, Keep);
+                if (ok && input && more)
+                    fragments.Allow(Datagram(b, ip), false, now, Keep); // Its later fragments carry no ports
+                return ok;
             }
         }
 
@@ -187,13 +190,14 @@ namespace Tetherwire
             int peerAt = p + (input ? 12 : 16);
             if ((frag & 0x1fff) != 0)
             {
-                // Later fragments have no ports. Require a recently contacted peer on input.
+                // Later fragments have no ports: on input, accept those of a datagram whose first fragment passed.
+                // One that arrives before its first fragment is lost.
                 if (!Public(b, peerAt))
                     return 0;
                 if (!input)
                     return len;
                 lock (gate)
-                    return peers.Allow(Addr(b, peerAt), true, Environment.TickCount, Keep) ? len : 0;
+                    return fragments.Allow(Datagram(b, p), true, Environment.TickCount, Keep) ? len : 0;
             }
             if (proto == 1 && input && body >= 8 && (b[tp] == 3 || b[tp] == 11 || b[tp] == 12))
             {
@@ -220,8 +224,8 @@ namespace Tetherwire
             }
             else if (proto == 17)
             {
-                if (body < 8 || !more && Bytes.U16(b, tp + 4) != body)
-                    return 0;
+                if (body < 8 || !more && (Bytes.U16(b, tp + 4) < 8 || Bytes.U16(b, tp + 4) > body))
+                    return 0; // Padding after the datagram is allowed
             }
             else if (proto == 1)
             {
