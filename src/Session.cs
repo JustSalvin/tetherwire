@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 
@@ -85,6 +86,18 @@ namespace Tetherwire
             }
         }
 
+        // Logged at each lease renewal (every 30 minutes with an iPhone) and at the end, to follow long sessions.
+        // Wintun queue drops are IPv4 packets lost because Windows did not read them in time.
+        string Health()
+        {
+            using (var p = Process.GetCurrentProcess())
+                return "Up " + TimeSpan.FromSeconds(Now) + ", received " + Volatile.Read(ref Received) / 1000000 +
+                       " MB, sent " + Volatile.Read(ref Sent) / 1000000 + " MB, Wintun queue drops " +
+                       Volatile.Read(ref fullQueueDrops) + ", invalid USB blocks " + Volatile.Read(ref skippedBlocks) +
+                       ", memory " + p.PrivateMemorySize64 / 1048576 + " MB, handles " + p.HandleCount + ", CPU " +
+                       (long)p.TotalProcessorTime.TotalSeconds + " s";
+        }
+
         void Send(byte[] packet, int len)
         {
             lock (writer)
@@ -122,9 +135,7 @@ namespace Tetherwire
                 control.Join();
                 sender.Join();
             }
-            Log.Write("Session ended. Received " + (Received / 1000000) + " MB, sent " + (Sent / 1000000) +
-                      " MB. IPv4 packets dropped because the Wintun queue was full: " + fullQueueDrops +
-                      ". Invalid USB blocks skipped: " + skippedBlocks);
+            Log.Write("Session ended. " + Health());
             if (failure != null && !(failure is OperationCanceledException))
                 throw failure;
             try
@@ -265,6 +276,8 @@ namespace Tetherwire
                         check = now + 4;
                     }
                     bool renewed = leases.Tick(now, dhcp, renewAddress);
+                    if (renewed)
+                        Log.Write("Lease renewed. " + Health());
                     if (renewed || now >= refresh)
                     {
                         int life = Math.Max(1, Math.Min(120, leases.Left(now)));
