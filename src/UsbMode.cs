@@ -11,51 +11,14 @@ namespace Tetherwire
     // Select the zero-based USB configuration containing Apple's network interface.
     static class UsbMode
     {
-        const string ParentPrefix = @"USB\VID_05AC&PID_12A8\";
         const string ValueName = "OriginalConfigurationValue";
         const string AppleFilter = "AppleLowerFilter", SavedFilters = App.Title + "LowerFilters",
                      SavedValue = App.Title + "ConfigurationValue";
         static readonly Guid HubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Locate_DevNodeW(out uint dn, string id, uint flags);
-        // The iPhone's USB serial number: the last part of the instance ID of the interface's parent.
-        internal static string SerialOf(string interfaceId)
-        {
-            uint node, parent;
-            var buffer = new char[512];
-            if (CM_Locate_DevNodeW(out node, interfaceId, 0) != 0 || CM_Get_Parent(out parent, node, 0) != 0 ||
-                CM_Get_Device_IDW(parent, buffer, buffer.Length, 0) != 0)
-                return null;
-            string id = new string(buffer).Split('\0')[0];
-            if (!id.StartsWith(ParentPrefix, StringComparison.OrdinalIgnoreCase) || id.Length == ParentPrefix.Length)
-                return null;
-            return id.Substring(ParentPrefix.Length);
-        }
-
-        internal static bool IsPresent(string id)
-        {
-            uint node;
-            return CM_Locate_DevNodeW(out node, id, 0) == 0;
-        }
-
-        [DllImport("cfgmgr32.dll")]
-        static extern int CM_Get_Parent(out uint parent, uint dn, uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_IDW(uint dn, [Out] char[] buffer, int len, uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
         static extern int CM_Get_DevNode_Registry_PropertyW(uint dn, uint property, out uint type,
                                                             out uint value, ref uint len, uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_Interface_List_SizeW(out int count, ref Guid g, string id,
-                                                             uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n,
-                                                        uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_ID_List_SizeW(out int count, string filter, uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_ID_ListW(string filter, [Out] char[] list, int count, uint flags);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
                                                  uint mode, uint flags, IntPtr template);
@@ -99,24 +62,22 @@ namespace Tetherwire
             NoNetworkMode
         }
 
-        static string Parent()
+        // Backups and the changes they protect happen under this lock, and Reset takes it too. Once the app
+        // closes (Exit or sign-out), no change starts, so the last restore cannot fall between a backup and
+        // its change.
+        internal static readonly object Gate = new object();
+        static bool closed;
+
+        internal static void CheckOpen()
         {
-            int n;
-            if (CM_Get_Device_ID_List_SizeW(out n, "USB", 0x101) != 0 || n < 1)
-                return null;
-            var buf = new char[n];
-            if (CM_Get_Device_ID_ListW("USB", buf, n, 0x101) != 0)
-                return null;
-            foreach (string id in new string(buf).Split(new[] { '\0' }))
-                if (id.StartsWith(ParentPrefix, StringComparison.OrdinalIgnoreCase))
-                    return id;
-            return null;
+            if (closed)
+                throw new OperationCanceledException();
         }
 
         static void Cr(int cr, string op)
         {
             if (cr != 0)
-                throw new IOException(op + " failed (CR " + cr + ").");
+                throw new IOException(op + ": configuration manager error " + cr + ".");
         }
 
         // Read a descriptor through the parent hub.
@@ -143,24 +104,17 @@ namespace Tetherwire
         // Return the configuration index, or -1 if networking is unavailable.
         static int FindNetworkConfiguration(string parent)
         {
-            uint dn, hubDn;
-            Cr(CM_Locate_DevNodeW(out dn, parent, 0), "Locating iPhone");
-            Cr(CM_Get_Parent(out hubDn, dn, 0), "Locating USB hub");
+            uint dn;
+            Cr(Devices.CM_Locate_DevNodeW(out dn, parent, 0), "Locating iPhone");
             uint type, port, len = 4;
             Cr(CM_Get_DevNode_Registry_PropertyW(dn, 0x1D /* CM_DRP_ADDRESS */, out type, out port, ref len,
                                                  0),
                "Reading USB port");
-            var idBuf = new char[400];
-            Cr(CM_Get_Device_IDW(hubDn, idBuf, idBuf.Length, 0), "Reading USB hub");
-            string hubId = new string(idBuf).TrimEnd('\0');
-            Guid g = HubInterface;
-            int n;
-            Cr(CM_Get_Device_Interface_List_SizeW(out n, ref g, hubId, 0), "Listing USB hubs");
-            var list = new char[n];
-            Cr(CM_Get_Device_Interface_ListW(ref g, hubId, list, n, 0), "Listing USB hubs");
-            string path = new string(list).Split(new[] { '\0' })[0];
-            if (path.Length == 0)
+            string hubId = Devices.Parent(parent);
+            string[] hubs = hubId == null ? new string[0] : Devices.Interfaces(HubInterface, hubId);
+            if (hubs.Length == 0)
                 throw new IOException("Cannot access the iPhone USB hub.");
+            string path = hubs[0];
             using (var hub = CreateFileW(path, 0x40000000, 2, IntPtr.Zero, 3, 0, IntPtr.Zero))
             {
                 if (hub.IsInvalid)
@@ -188,10 +142,12 @@ namespace Tetherwire
                         {
                             summary.Append(" if" + c[p + 2] + "." + c[p + 3] + "=" + c[p + 5] + "/" +
                                            c[p + 6] + "/" + c[p + 7]);
+                            // Only the interface and setting a session can open (see Usb).
                             if (c[p + 5] == 255 && c[p + 6] == 253 && c[p + 7] == 1)
                             {
-                                net = true;
-                                if (c[p + 2] != 2)
+                                if (c[p + 2] == 2 && c[p + 3] == 1)
+                                    net = true;
+                                else if (c[p + 2] != 2)
                                     Log.Write("Unexpected network interface " + c[p + 2] +
                                               ". Expected interface 2.");
                             }
@@ -205,60 +161,70 @@ namespace Tetherwire
             return -1;
         }
 
-        // Restart the device using a property change.
+        // Restart the device using a property change. Logs why it failed.
         internal static bool Restart(string id)
         {
             IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
-            if (set == new IntPtr(-1))
-                return false;
-            try
+            int err = Marshal.GetLastWin32Error();
+            if (set != new IntPtr(-1))
             {
-                var d = new DevInfoData { Size = (uint)Marshal.SizeOf(typeof(DevInfoData)) };
-                if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d))
-                    return false;
-                // DIF_PROPERTYCHANGE, DICS_PROPCHANGE, DICS_FLAG_CONFIGSPECIFIC
-                var p = new PropChange { HeaderSize = 8, Function = 0x12, StateChange = 3, Scope = 2,
-                                         Profile = 0 };
-                if (!SetupDiSetClassInstallParamsW(set, ref d, ref p, Marshal.SizeOf(typeof(PropChange))))
-                    return false;
-                return SetupDiCallClassInstaller(0x12, set, ref d);
+                try
+                {
+                    var d = new DevInfoData { Size = (uint)Marshal.SizeOf(typeof(DevInfoData)) };
+                    // DIF_PROPERTYCHANGE, DICS_PROPCHANGE, DICS_FLAG_CONFIGSPECIFIC
+                    var p = new PropChange { HeaderSize = 8, Function = 0x12, StateChange = 3, Scope = 2,
+                                             Profile = 0 };
+                    if (SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d) &&
+                        SetupDiSetClassInstallParamsW(set, ref d, ref p, Marshal.SizeOf(typeof(PropChange))) &&
+                        SetupDiCallClassInstaller(0x12, set, ref d))
+                        return true;
+                    err = Marshal.GetLastWin32Error(); // Before the cleanup changes it
+                }
+                finally
+                {
+                    SetupDiDestroyDeviceInfoList(set);
+                }
             }
-            finally
-            {
-                SetupDiDestroyDeviceInfoList(set);
-            }
+            Log.Error("Restarting " + id, err);
+            return false;
         }
 
         public static Result Ensure()
         {
-            string parent = Parent();
+            string parent = Array.Find(Devices.Present(),
+                                       id => id.StartsWith(Devices.PhonePrefix, StringComparison.OrdinalIgnoreCase));
             if (parent == null)
                 return Result.NoPhone;
-            string key = @"SYSTEM\CurrentControlSet\Enum\" + parent + @"\Device Parameters";
+            string key = Devices.EnumKey + parent + @"\Device Parameters";
             int index = FindNetworkConfiguration(parent);
             if (index < 0)
             {
                 Log.Write("No USB configuration includes a network interface.");
                 return Result.NoNetworkMode;
             }
-            bool changed = RemoveAppleFilter(parent);
-            using (var k = Registry.LocalMachine.CreateSubKey(key))
+            bool changed;
+            lock (Gate)
             {
-                object old = k.GetValue(ValueName);
-                if (!(old is int && (int)old == index))
+                CheckOpen();
+                changed = Devices.SuspendFilters(parent, "LowerFilters", SavedFilters, AppleFilter);
+                using (var k = Registry.LocalMachine.CreateSubKey(key))
                 {
-                    // An empty string records an absent value.
-                    if (k.GetValue(SavedValue) == null)
+                    object old = k.GetValue(ValueName);
+                    if (!(old is int && (int)old == index))
                     {
-                        if (old == null)
-                            k.SetValue(SavedValue, "", RegistryValueKind.String);
-                        else if (old is int)
-                            k.SetValue(SavedValue, old, RegistryValueKind.DWord);
-                        else
-                            throw new IOException("Unexpected USB configuration type.");
+                        // An empty string records an absent value.
+                        if (k.GetValue(SavedValue) == null)
+                        {
+                            if (old == null)
+                                k.SetValue(SavedValue, "", RegistryValueKind.String);
+                            else if (old is int)
+                                k.SetValue(SavedValue, old, RegistryValueKind.DWord);
+                            else
+                                throw new IOException("Unexpected USB configuration type.");
+                        }
+                        k.SetValue(ValueName, index, RegistryValueKind.DWord);
+                        changed = true;
                     }
-                    k.SetValue(ValueName, index, RegistryValueKind.DWord);
-                    changed = true;
                 }
             }
             if (!changed)
@@ -272,46 +238,12 @@ namespace Tetherwire
                 Log.Write("Restarted iPhone USB device");
                 return Result.Applied;
             }
-            Log.Write("USB restart failed (" + Marshal.GetLastWin32Error() + ")");
             return Result.Replug;
         }
 
         static bool Same(string a, string b)
         {
             return String.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-        }
-
-        // Save the lower filter list before removing AppleLowerFilter.
-        static bool RemoveAppleFilter(string parent)
-        {
-            using (var dev =
-                       Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + parent, true))
-            {
-                if (dev == null)
-                    return false;
-                var filters = dev.GetValue("LowerFilters") as string[];
-                if (filters == null || !Array.Exists(filters, f => Same(f, AppleFilter)))
-                    return false;
-                var rest = Array.FindAll(filters, f => !Same(f, AppleFilter));
-                using (var p = dev.CreateSubKey("Device Parameters"))
-                {
-                    p.SetValue(SavedFilters, filters, RegistryValueKind.MultiString);
-                    try
-                    {
-                        if (rest.Length == 0)
-                            dev.DeleteValue("LowerFilters");
-                        else
-                            dev.SetValue("LowerFilters", rest, RegistryValueKind.MultiString);
-                    }
-                    catch
-                    {
-                        p.DeleteValue(SavedFilters, false); // The filters are unchanged
-                        throw;
-                    }
-                }
-                Log.Write("Suspended filter " + AppleFilter);
-                return true;
-            }
         }
 
         // Restore only saved settings and retain filters added by other drivers.
@@ -326,13 +258,14 @@ namespace Tetherwire
             dev.SetValue(name, result.ToArray(), RegistryValueKind.MultiString);
         }
 
-        static readonly object restoreLock = new object();
         // Restore each saved setting on its own: a failure keeps that backup for the next attempt and does not
-        // stop the others. Throws after trying them all.
-        public static int Reset()
+        // stop the others. Throws after trying them all. With final (Exit, sign-out) no change starts afterwards.
+        public static int Reset(bool final = false)
         {
-            lock (restoreLock)
+            lock (Gate)
             {
+                if (final)
+                    closed = true;
                 var failures = new List<Exception>();
                 const string device = @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8";
                 RegistryKey hive = Registry.LocalMachine;

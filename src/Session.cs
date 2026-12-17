@@ -70,7 +70,7 @@ namespace Tetherwire
                 using (var tun = new Tunnel())
                 {
                     stage("Preparing network adapter");
-                    tun.Open(lease, Renewal.Duration(lease.Seconds) - 10 - (int)lease.Age, Routes.Configure);
+                    tun.Open(lease, Routes.Configure);
                     Routes.SetDns(tun);
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();
@@ -231,9 +231,13 @@ namespace Tetherwire
                 }
                 if (b[p + 13] != 0)
                     continue;
-                if (f.Count >= 282 && b[p + 23] == 17 && b[p + 34] == 0 && b[p + 35] == 67)
-                    renewal.Input(f);
-                if (!Lease.Same(b, p, lease.Mac) || !Lease.Same(b, p + 6, lease.Peer))
+                if (f.Count >= 282 && b[p + 23] == 17)
+                {
+                    int udp = p + 14 + (b[p + 14] & 15) * 4; // Within the 282 bytes: the header is at most 60
+                    if (b[udp] == 0 && b[udp + 1] == 67)
+                        renewal.Input(f); // A DHCP reply
+                }
+                if (!Bytes.Same(b, p, lease.Mac) || !Bytes.Same(b, p + 6, lease.Peer))
                     continue;
                 int len = filter.Accept(b, p + 14, f.Count - 14, true);
                 if (len == 0)
@@ -270,7 +274,7 @@ namespace Tetherwire
                         throw new IOException("USB receive stalled.");
                     if (now >= check)
                     {
-                        if (!UsbMode.IsPresent(device))
+                        if (!Devices.IsPresent(device))
                             throw new IOException("iPhone disconnected.");
                         check = now + 4;
                     }

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Net.Security;
-using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -19,71 +18,26 @@ namespace Tetherwire
         const string MuxPrefix = @"USB\VID_05AC&PID_12A8&MI_01\";
         const ushort LockdownPort = 62078;
 
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_Interface_List_SizeW(out int count, ref Guid g, string id,
-                                                             uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n,
-                                                        uint flags);
-
         const string SavedFilters = App.Title + "UpperFilters";
 
-        // Preserve unrelated filters and save the original order before restarting WinUSB.
+        // Suspend Apple's filters on the pairing interface and restart it under WinUSB.
         static bool RemoveAppleFilters(string id)
         {
-            using (var dev = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id, true))
-            {
-                if (dev == null)
-                    return false;
-                var filters = dev.GetValue("UpperFilters") as string[];
-                if (filters == null ||
-                    !Array.Exists(filters, f => String.Equals(f, "AppleKmdfFilter",
-                                                              StringComparison.OrdinalIgnoreCase)))
-                    return false;
-                var rest = Array.FindAll(
-                    filters, f => !String.Equals(f, "AppleKmdfFilter", StringComparison.OrdinalIgnoreCase) &&
-                                  !String.Equals(f, "WUDFRd", StringComparison.OrdinalIgnoreCase));
-                using (var p = dev.CreateSubKey("Device Parameters"))
-                {
-                    p.SetValue(SavedFilters, filters, RegistryValueKind.MultiString);
-                    try
-                    {
-                        if (rest.Length == 0)
-                            dev.DeleteValue("UpperFilters");
-                        else
-                            dev.SetValue("UpperFilters", rest, RegistryValueKind.MultiString);
-                    }
-                    catch
-                    {
-                        // The filters are unchanged: a backup left behind would mark them as suspended.
-                        p.DeleteValue(SavedFilters, false);
-                        throw;
-                    }
-                }
-                Log.Write("Suspended Apple filters on the pairing interface");
-            }
-            Log.Write(UsbMode.Restart(id)
-                          ? "Restarted pairing interface"
-                          : "Could not restart pairing interface (" + Marshal.GetLastWin32Error() + ")");
+            if (!Devices.SuspendFilters(id, "UpperFilters", SavedFilters, "AppleKmdfFilter", "WUDFRd"))
+                return false;
+            if (UsbMode.Restart(id))
+                Log.Write("Restarted pairing interface");
             return true;
         }
 
-        internal const string InterfaceKey = @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8&MI_01";
+        internal const string InterfaceKey = Devices.EnumKey + @"USB\VID_05AC&PID_12A8&MI_01";
 
         // After this app suspended Apple's filters, the service cannot see the iPhone until they are restored
         // and the device restarts.
-        static bool FiltersSuspended()
+        static bool FiltersSuspended(string id)
         {
-            using (var root = Registry.LocalMachine.OpenSubKey(InterfaceKey))
-            {
-                if (root == null)
-                    return false;
-                foreach (string inst in root.GetSubKeyNames())
-                    using (var k = root.OpenSubKey(inst + @"\Device Parameters"))
-                        if (k != null && k.GetValue(SavedFilters) != null)
-                            return true;
-            }
-            return false;
+            using (var k = Registry.LocalMachine.OpenSubKey(Devices.EnumKey + id + @"\Device Parameters"))
+                return k != null && k.GetValue(SavedFilters) != null;
         }
 
         // Restore filters this application saved for one pairing interface.
@@ -97,74 +51,51 @@ namespace Tetherwire
             return 1;
         }
 
-        static string InterfacePath(string id)
+        // The pairing interface of the iPhone whose USB device is parent, or null.
+        static string PairingInterface(string parent)
         {
-            var guids = new List<Guid>();
-            using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id +
-                                                              @"\Device Parameters"))
-            {
-                if (key != null)
-                    foreach (string prop in new[] { "DeviceInterfaceGUIDs", "DeviceInterfaceGUID" })
-                    {
-                        object x = key.GetValue(prop);
-                        foreach (string s in x as string[] ?? new string[] { x as string })
-                        {
-                            Guid g;
-                            if (Guid.TryParse(s, out g))
-                                guids.Add(g);
-                        }
-                    }
-            }
-            foreach (Guid cls in guids)
-            {
-                Guid g = cls;
-                int n;
-                if (CM_Get_Device_Interface_List_SizeW(out n, ref g, id, 0) != 0 || n < 2)
-                    continue;
-                var list = new char[n];
-                if (CM_Get_Device_Interface_ListW(ref g, id, list, n, 0) != 0)
-                    continue;
-                string path = new string(list).Split(new[] { '\0' })[0];
-                if (path.Length > 0)
-                    return path;
-            }
+            if (parent == null)
+                return null;
+            foreach (string id in Devices.Present())
+                if (id.StartsWith(MuxPrefix, StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(Devices.Parent(id), parent, StringComparison.OrdinalIgnoreCase))
+                    return id;
             return null;
         }
 
         // Locate the WinUSB path for the pairing interface.
-        static string MuxPath(out string why, out bool missing)
+        static string MuxPath(string id, out string why, out bool missing)
         {
             why = "iPhone interface 1 is missing";
             missing = false;
-            foreach (string id in Target.Present())
+            if (id == null)
+                return null;
+            string service = Devices.Service(id);
+            if (service == null)
+                return null;
+            if (!String.Equals(service, "WINUSB", StringComparison.OrdinalIgnoreCase))
             {
-                if (!id.StartsWith(MuxPrefix, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                string service;
-                using (var node = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id))
-                {
-                    if (node == null)
-                        continue;
-                    service = node.GetValue("Service", "") as string ?? "";
-                }
-                if (!String.Equals(service, "WINUSB", StringComparison.OrdinalIgnoreCase))
-                {
-                    why = "iPhone interface 1 uses " + (service.Length == 0 ? "no driver" : service) +
-                          " instead of WinUSB";
-                    missing = true;
-                    continue;
-                }
-                bool restarted = RemoveAppleFilters(id);
-                for (int i = 0; i < (restarted ? 20 : 10); i++)
-                {
-                    if ((i > 0 || restarted) && SessionStop.WaitForStop(500))
-                        throw new OperationCanceledException();
-                    string path = InterfacePath(id);
-                    if (path != null)
-                        return path;
-                }
-                why = "no WinUSB path for interface 1";
+                why = "iPhone interface 1 uses " + (service.Length == 0 ? "no driver" : service) + " instead of WinUSB";
+                missing = true;
+                return null;
             }
+            bool restarted = RemoveAppleFilters(id);
+            for (int i = 0; i < (restarted ? 20 : 10); i++)
+            {
+                if ((i > 0 || restarted) && SessionStop.WaitForStop(500))
+                    throw new OperationCanceledException();
+                try
+                {
+                    var paths = Devices.Interfaces(id);
+                    if (paths.Count > 0)
+                        return paths[0];
+                }
+                catch (IOException)
+                {
+                    // The interface may be restarting.
+                }
+            }
+            why = "no WinUSB path for interface 1";
             return null;
         }
 
@@ -187,9 +118,16 @@ namespace Tetherwire
         // A missing Apple driver is reported only if DHCP also fails.
         public static string Unlock(Target phone, Action<string, string> show)
         {
-            if (!FiltersSuspended())
+            // The pairing interface and the serial number of the iPhone that offers the network interface.
+            string parent = Devices.Parent(phone.Id);
+            if (parent == null || !parent.StartsWith(Devices.PhonePrefix, StringComparison.OrdinalIgnoreCase) ||
+                parent.Length == Devices.PhonePrefix.Length)
+                throw new IOException("The iPhone's USB device is missing. Reconnect your iPhone.");
+            string pairing = PairingInterface(parent);
+            if (pairing == null || !FiltersSuspended(pairing))
             {
-                using (Stream service = AppleService.Connect(UsbMode.SerialOf(phone.Id), LockdownPort, 10000))
+                using (Stream service = AppleService.Connect(parent.Substring(Devices.PhonePrefix.Length), LockdownPort,
+                                                             10000))
                 {
                     if (service != null)
                     {
@@ -203,7 +141,7 @@ namespace Tetherwire
                 throw new OperationCanceledException();
             string why;
             bool missing;
-            string path = MuxPath(out why, out missing);
+            string path = MuxPath(pairing, out why, out missing);
             if (path == null)
             {
                 Log.Write("Skipped pairing: " + why);
@@ -216,7 +154,7 @@ namespace Tetherwire
             }
             catch (Win32Exception e)
             {
-                Log.Write("Skipped pairing: " + DeviceMonitor.Describe(e));
+                Log.Write("Skipped pairing: " + Log.Describe(e));
                 return null;
             }
             using (mux)
@@ -376,7 +314,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                Log.Write("StopSession: " + DeviceMonitor.Describe(e));
+                Log.Write("StopSession: " + Log.Describe(e));
             }
         }
     }
@@ -399,12 +337,12 @@ namespace Tetherwire
         {
             byte[] x = Plist.Write(request);
             var b = new byte[4 + x.Length];
-            Mux.Put32(b, 0, x.Length);
+            Bytes.Put32(b, 0, x.Length);
             Buffer.BlockCopy(x, 0, b, 4, x.Length);
             s.Write(b, 0, b.Length);
             s.Flush();
             byte[] head = Exactly(s, 4);
-            int len = Mux.Get32(head, 0);
+            int len = Bytes.U32(head, 0);
             if (len <= 0 || len > 1 << 20)
                 throw new IOException("Invalid lockdown response.");
             return Plist.Read(Exactly(s, len));

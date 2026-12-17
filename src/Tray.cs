@@ -58,8 +58,8 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                Log.Write("Startup failed: " + DeviceMonitor.Describe(e));
-                MessageBox.Show(DeviceMonitor.Describe(e), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Log.Write("Startup failed: " + Log.Describe(e));
+                MessageBox.Show(Log.Describe(e), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
     }
@@ -404,7 +404,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                string msg = DeviceMonitor.Describe(e);
+                string msg = Log.Describe(e);
                 Log.Write("Driver installation failed: " + msg);
                 ui.BeginInvoke(new Action(delegate {
                     MessageBox.Show("Driver installation failed.\n\n" + msg, App.Title, MessageBoxButtons.OK,
@@ -430,7 +430,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                MessageBox.Show("Could not change startup settings.\n\n" + DeviceMonitor.Describe(e),
+                MessageBox.Show("Could not change startup settings.\n\n" + Log.Describe(e),
                                 App.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -457,7 +457,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                MessageBox.Show("Removal failed.\n\n" + DeviceMonitor.Describe(e), App.Title,
+                MessageBox.Show("Removal failed.\n\n" + Log.Describe(e), App.Title,
                                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
@@ -481,15 +481,16 @@ namespace Tetherwire
         }
 
         // Restored USB settings take effect on the next cable connection.
+        // The last restore: no USB change starts afterwards, even if the worker is still running.
         static void RestoreApple()
         {
             try
             {
-                UsbMode.Reset();
+                UsbMode.Reset(true);
             }
             catch (Exception e)
             {
-                Log.Write("Could not restore Apple settings: " + DeviceMonitor.Describe(e));
+                Log.Write("Could not restore Apple settings: " + Log.Describe(e));
             }
         }
 

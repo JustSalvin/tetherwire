@@ -179,7 +179,7 @@ namespace Tetherwire
                 }
                 catch (Exception e)
                 {
-                    Log.Write("Could not create an IPv6 route on Tetherwire: " + DeviceMonitor.Describe(e));
+                    Log.Write("Could not create an IPv6 route on Tetherwire: " + Log.Describe(e));
                     return null;
                 }
             }
@@ -230,7 +230,7 @@ namespace Tetherwire
                     return;
                 uint e = DeleteIpForwardEntry2(ref r);
                 if (e != 0 && e != 1168 && e != 2)
-                    Log.Write("Route removal error " + e);
+                    Log.Error("Removing route", (int)e);
                 active = false;
             }
         }

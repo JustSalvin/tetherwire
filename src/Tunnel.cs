@@ -129,7 +129,10 @@ namespace Tetherwire
             int err = 0;
             for (int attempt = 0; attempt < 3 && !SessionStop.Stop; attempt++)
             {
-                CMP_WaitNoPendingInstallEvents(20000);
+                // Up to 20 s for pending installations, in short waits so that Disable and Exit are not delayed.
+                for (int i = 0; i < 40 && CMP_WaitNoPendingInstallEvents(500) != 0; i++)
+                    if (SessionStop.Stop)
+                        throw new OperationCanceledException();
                 Guid id = Identity;
                 IntPtr a = CreateWithGuid(App.Title, App.Title, ref id);
                 if (a != IntPtr.Zero)
@@ -139,7 +142,7 @@ namespace Tetherwire
                     return a;
                 }
                 err = Marshal.GetLastWin32Error();
-                Log.Write("Network adapter creation failed (error " + err + "), attempt " + (attempt + 1));
+                Log.Error("Creating network adapter, attempt " + (attempt + 1), err);
                 a = WintunOpenAdapter(App.Title);
                 if (a != IntPtr.Zero)
                 {
@@ -156,12 +159,14 @@ namespace Tetherwire
         }
 
         // configure runs once the adapter exists, before it gets the leased address.
-        public void Open(Lease lease, int limit, Action<Tunnel> configure)
+        public void Open(Lease lease, Action<Tunnel> configure)
         {
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
             Setup.PrepareWintun();
             adapter = CreateAdapter();
+            if (SessionStop.Stop)
+                throw new OperationCanceledException();
             const uint ringCapacity = 2 * 1024 * 1024;
             session = Handle(WintunStartSession(adapter, ringCapacity), "Starting Wintun session");
             signal = Handle(WintunGetReadWaitEvent(session), "Wintun event");
@@ -174,7 +179,11 @@ namespace Tetherwire
             row.Family = 2;
             row.Ip = BitConverter.ToUInt32(lease.Ip, 0);
             row.Prefix = 28;
-            row.Valid = row.Preferred = (uint)(limit + 5);
+            // The address lives as long as the lease, which may have aged while Windows installed the adapter.
+            int left = Renewal.Duration(lease.Seconds) - 5 - (int)lease.Age;
+            if (left < 15)
+                throw new IOException("The DHCP lease expired while the adapter was prepared. Reconnecting.");
+            row.Valid = row.Preferred = (uint)left;
             Routes.Check(CreateUnicastIpAddressEntry(ref row), "Assigning IPv4 address");
             assigned = true;
             for (int i = 0; i < 40 && !SessionStop.Stop; i++)
@@ -256,7 +265,7 @@ namespace Tetherwire
                 uint err = DeleteUnicastIpAddressEntry(ref row);
                 assigned = false;
                 if (err != 0)
-                    Log.Write("IPv4 removal error " + err);
+                    Log.Error("Removing IPv4 address", (int)err);
             }
             if (session != IntPtr.Zero)
             {

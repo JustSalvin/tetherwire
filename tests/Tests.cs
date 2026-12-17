@@ -48,7 +48,7 @@ static class Tests
     static void Acknowledgements()
     {
         var sent = new List<byte[]>();
-        var batch = new AckBatch((frame, size) => sent.Add(Lease.Copy(frame, 0, size)));
+        var batch = new AckBatch((frame, size) => sent.Add(Bytes.Copy(frame, 0, size)));
         var buffer = Ack(15);
         batch.Push(buffer, 40);
         buffer[45] = 18;
@@ -153,7 +153,7 @@ static class Tests
               aged.Allow(8192, true, 5000, PacketFilter.Keep), "Eviction of the oldest flows");
 
         var filter = new PacketFilter(new Lease { Ip = new byte[] { 172, 20, 10, 2 } });
-        var packet = Lease.Copy(Ack(1), 14, 40);
+        var packet = Bytes.Copy(Ack(1), 14, 40);
         new byte[] { 172, 20, 10, 2, 8, 8, 8, 8, 128, 1, 1, 187 }.CopyTo(packet, 12);
         var reply = (byte[])packet.Clone();
         new byte[] { 8, 8, 8, 8, 172, 20, 10, 2, 1, 187, 128, 1 }.CopyTo(reply, 12);
@@ -167,12 +167,43 @@ static class Tests
         Check(filter.Accept(packet, 0, 40, false) == 0, "Private destination");
     }
 
+    static byte[] Ip4(int proto, byte[] src, byte[] dst, int fragment, int len)
+    {
+        var b = new byte[len];
+        b[0] = 0x45;
+        b[2] = (byte)(len >> 8);
+        b[3] = (byte)len;
+        b[6] = (byte)(fragment >> 8);
+        b[7] = (byte)fragment;
+        b[8] = 64;
+        b[9] = (byte)proto;
+        src.CopyTo(b, 12);
+        dst.CopyTo(b, 16);
+        return b;
+    }
+
+    // A large ping reply comes in fragments; the later ones carry no ICMP header and pass only from a peer
+    // this PC contacted.
+    static void EchoFragments()
+    {
+        byte[] local = { 172, 20, 10, 2 }, peer = { 9, 9, 9, 9 }, other = { 1, 1, 1, 1 };
+        var filter = new PacketFilter(new Lease { Ip = local });
+        var request = Ip4(1, local, peer, 0, 28);
+        request[20] = 8; // Echo request
+        var tail = Ip4(1, peer, local, 185, 548); // Second fragment, offset 1480 bytes
+        Check(filter.Accept(tail, 0, tail.Length, true) == 0, "Fragment from a peer never contacted");
+        Check(filter.Accept(request, 0, request.Length, false) == 28, "Outgoing echo request");
+        Check(filter.Accept(tail, 0, tail.Length, true) == 548, "Later fragment of the echo reply");
+        var stray = Ip4(1, other, local, 185, 548);
+        Check(filter.Accept(stray, 0, stray.Length, true) == 0, "Fragment from another peer");
+    }
+
     // The receive thread waits for the filter lock while the send thread refreshes the same flow with a
     // later clock tick. The reply must still be accepted.
     static void FilterClockRace()
     {
         var filter = new PacketFilter(new Lease { Ip = new byte[] { 172, 20, 10, 2 } });
-        var packet = Lease.Copy(Ack(1), 14, 40);
+        var packet = Bytes.Copy(Ack(1), 14, 40);
         new byte[] { 172, 20, 10, 2, 8, 8, 8, 8, 128, 1, 1, 187 }.CopyTo(packet, 12);
         var reply = (byte[])packet.Clone();
         new byte[] { 8, 8, 8, 8, 172, 20, 10, 2, 1, 187, 128, 1 }.CopyTo(reply, 12);
@@ -256,14 +287,14 @@ static class Tests
     {
         Check(Fold(Dhcp.Discover(ClientMac, Xid), 14, 20, 0) == 0xffff, "Discover IPv4 checksum");
         var offer = Parse(Clear(Reply(Xid, 2, 3), 303, 6), 2);
-        Check(offer != null && offer.Address == "172.20.10.3" && Lease.Same(offer.Peer, 0, PhoneMac) &&
+        Check(offer != null && offer.Address == "172.20.10.3" && Bytes.Same(offer.Peer, 0, PhoneMac) &&
               offer.RouterConfirmed, "DHCPOFFER without lease time");
         var f = Reply(Xid, 5, 14);
         var block = new byte[f.Length + 9];
         f.CopyTo(block, 7);
         var ack = Dhcp.Parse(new ArraySegment<byte>(block, 7, f.Length), ClientMac, Xid, 5);
         Check(ack != null && ack.Address == "172.20.10.14" && ack.Seconds == 3600 && ack.RouterConfirmed &&
-              Lease.Same(ack.Peer, 0, PhoneMac) && ack.Mac == ClientMac, "DHCPACK at an offset");
+              Bytes.Same(ack.Peer, 0, PhoneMac) && ack.Mac == ClientMac, "DHCPACK at an offset");
         var plain = Parse(Clear(Reply(Xid, 5, 2), 297, 6), 5);
         Check(plain != null && plain.Address == "172.20.10.2" && !plain.RouterConfirmed, "DHCPACK without router");
         Check(Parse(Reply(Xid, 2, 3), 5) == null && Parse(Reply(Xid, 5, 3), 2) == null, "Wrong message type");
@@ -295,9 +326,9 @@ static class Tests
         foreach (bool broadcast in new[] { false, true })
         {
             var r = Dhcp.Renewal(lease, Xid, broadcast);
-            Check(Lease.Same(r, 0, broadcast ? all : PhoneMac) && Lease.Same(r, 6, ClientMac) &&
-                  Lease.Same(r, 30, broadcast ? Lease.Copy(all, 0, 4) : Lease.Phone) &&
-                  Lease.Same(r, 26, lease.Ip) && Lease.Same(r, 54, lease.Ip) && Lease.Same(r, 46, Xid) &&
+            Check(Bytes.Same(r, 0, broadcast ? all : PhoneMac) && Bytes.Same(r, 6, ClientMac) &&
+                  Bytes.Same(r, 30, broadcast ? Bytes.Copy(all, 0, 4) : Lease.Phone) &&
+                  Bytes.Same(r, 26, lease.Ip) && Bytes.Same(r, 54, lease.Ip) && Bytes.Same(r, 46, Xid) &&
                   r[52] == 0 && r[284] == 3 && Fold(r, 14, 20, 0) == 0xffff,
                   broadcast ? "Broadcast renewal" : "Unicast renewal");
         }
@@ -321,16 +352,16 @@ static class Tests
         Action<int> update = x => updated = x;
         var r = new Renewal(lease);
         Check(!r.Tick(1799, send, update) && sent.Count == 0 && r.Left(1799) == 1796, "No renewal before T1");
-        Check(!r.Tick(1800, send, update) && sent.Count == 1 && Lease.Same(sent[0], 0, PhoneMac), "Unicast at T1");
+        Check(!r.Tick(1800, send, update) && sent.Count == 1 && Bytes.Same(sent[0], 0, PhoneMac), "Unicast at T1");
         Check(!r.Tick(1859, send, update) && sent.Count == 1, "Wait before retry");
-        Check(!r.Tick(1860, send, update) && sent.Count == 2 && Lease.Same(sent[1], 0, PhoneMac), "Retry");
+        Check(!r.Tick(1860, send, update) && sent.Count == 2 && Bytes.Same(sent[1], 0, PhoneMac), "Retry");
         Check(!r.Tick(3150, send, update) && sent.Count == 3 && sent[2][0] == 255 && sent[2][30] == 255,
               "Broadcast at T2");
         Check(Throws(() => r.Tick(3595, send, update)) && sent.Count == 3 && updated == -1, "Expiry");
 
         r = new Renewal(lease);
         r.Tick(1800, send, update);
-        var id = Lease.Copy(sent[sent.Count - 1], 46, 4);
+        var id = Bytes.Copy(sent[sent.Count - 1], 46, 4);
         r.Input(new ArraySegment<byte>(Reply(Xid, 5, 3)));
         Check(!r.Tick(1810, send, update) && updated == -1, "Ignore other transaction");
         r.Input(new ArraySegment<byte>(Reply(id, 5, 3)));
@@ -338,10 +369,17 @@ static class Tests
         int count = sent.Count;
         Check(!r.Tick(3599, send, update) && sent.Count == count, "No renewal before new T1");
         Check(!r.Tick(3600, send, update) && sent.Count == count + 1, "Renewal at new T1");
-        id = Lease.Copy(sent[count], 46, 4);
+        id = Bytes.Copy(sent[count], 46, 4);
         var bad = new[] { Reply(id, 5, 4), Clear(Reply(id, 5, 3), 297, 6), Reply(id, 6, 0) };
         for (int i = 0; i < bad.Length; i++)
             Check(Throws(() => r.Input(new ArraySegment<byte>(bad[i]))), "Rejected renewal " + i);
+
+        // An answer that arrived just before the old deadline still applies at that deadline.
+        r = new Renewal(lease);
+        r.Tick(3150, send, update);
+        id = Bytes.Copy(sent[sent.Count - 1], 46, 4);
+        r.Input(new ArraySegment<byte>(Reply(id, 5, 3)));
+        Check(r.Tick(3595, send, update) && updated == 3150 && r.Left(3595) == 3150, "Answer applied at the old deadline");
     }
 
     // IPv6 packet from 2001:db8::1 to 2001:db8:1::2 starting with the given upper-layer bytes.
@@ -380,27 +418,27 @@ static class Tests
         syn.CopyTo(frame, 14);
         var r = Ipv6.Refusal(frame, 14, syn.Length);
         Check(r != null && r.Length == 60 && r[0] == 0x60 && r[4] == 0 && r[5] == 20 && r[6] == 6 &&
-              Lease.Same(r, 8, Lease.Copy(syn, 24, 16)) && Lease.Same(r, 24, Lease.Copy(syn, 8, 16)) &&
-              Lease.Same(r, 40, new byte[] { 1, 0xbb, 0xc3, 0x50, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x79, 0x50,
+              Bytes.Same(r, 8, Bytes.Copy(syn, 24, 16)) && Bytes.Same(r, 24, Bytes.Copy(syn, 8, 16)) &&
+              Bytes.Same(r, 40, new byte[] { 1, 0xbb, 0xc3, 0x50, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x79, 0x50,
                                              0x14 }) &&
               Valid6(r, 6), "TCP reset for SYN");
         // PSH/ACK with three data bytes acknowledging 0xa1b2c3d4.
         var data = Ip6(6, 23, 0xc3, 0x50, 1, 0xbb, 0, 0, 0, 1, 0xa1, 0xb2, 0xc3, 0xd4, 0x50, 0x18, 1, 0,
                        0, 0, 0, 0, 1, 2, 3);
         r = Ipv6.Refusal(data, 0, data.Length);
-        Check(r != null && Lease.Same(r, 44, new byte[] { 0xa1, 0xb2, 0xc3, 0xd4, 0, 0, 0, 0, 0x50, 4 }) &&
+        Check(r != null && Bytes.Same(r, 44, new byte[] { 0xa1, 0xb2, 0xc3, 0xd4, 0, 0, 0, 0, 0x50, 4 }) &&
               Valid6(r, 6), "TCP reset for ACK");
         // UDP to port 53 with five payload bytes, so the quoted packet has an odd length.
         var udp = Ip6(17, 13, 0xc3, 0x50, 0, 53, 0, 13, 0, 0, 1, 2, 3, 4, 5);
         var m = Ipv6.Refusal(udp, 0, udp.Length);
         Check(m != null && m.Length == 48 + udp.Length && m[4] == 0 && m[5] == 8 + udp.Length && m[6] == 58 &&
-              m[40] == 1 && m[41] == 1 && Lease.Same(m, 44, new byte[4]) && Lease.Same(m, 48, udp) &&
-              Lease.Same(m, 8, Lease.Copy(udp, 24, 16)) && Valid6(m, 58), "ICMPv6 for UDP");
+              m[40] == 1 && m[41] == 1 && Bytes.Same(m, 44, new byte[4]) && Bytes.Same(m, 48, udp) &&
+              Bytes.Same(m, 8, Bytes.Copy(udp, 24, 16)) && Valid6(m, 58), "ICMPv6 for UDP");
         var large = Ip6(17, 1400, 0xc3, 0x50, 0, 53, 5, 0x78);
         for (int i = 48; i < large.Length; i++)
             large[i] = (byte)i;
         m = Ipv6.Refusal(large, 0, large.Length);
-        Check(m != null && m.Length == 1280 && Lease.Same(m, 48, Lease.Copy(large, 0, 1232)) && Valid6(m, 58),
+        Check(m != null && m.Length == 1280 && Bytes.Same(m, 48, Bytes.Copy(large, 0, 1232)) && Valid6(m, 58),
               "ICMPv6 quote limit");
         var ping = Ip6(58, 8, 128, 0, 0, 0, 0, 1, 0, 1);
         Check(Ipv6.Refusal(ping, 0, ping.Length) != null, "ICMPv6 for echo request");
@@ -450,7 +488,7 @@ static class Tests
               "Plist strings");
         Check((string)back["Space"] == " \t " && (string)back["Lines\r"] == "a\r\nb\rc\n",
               "Plist whitespace and carriage returns");
-        Check(data.Length == 4 && Lease.Same(data, 0, (byte[])d["Data"]), "Plist data");
+        Check(data.Length == 4 && Bytes.Same(data, 0, (byte[])d["Data"]), "Plist data");
         Check((bool)back["Yes"] && !(bool)back["No"] && (long)back["Number"] == -1234567890123L &&
               (long)back["Int"] == 42, "Plist scalars");
         Check(deep.Count == 3 && (string)deep[0] == "x" && (long)deep[1] == 7 && ((byte[])deep[2]).Length == 0,
@@ -573,8 +611,7 @@ static class Tests
     // A failing device keeps its backup and does not stop the others.
     static void IndependentRestore()
     {
-        const string path = @"Software\Tetherwire-tests";
-        Registry.CurrentUser.DeleteSubKeyTree(path, false);
+        string path = @"Software\Tetherwire-tests-" + Guid.NewGuid().ToString("N");
         try
         {
             foreach (string name in new[] { "A", "B", "C" })
@@ -647,6 +684,7 @@ static class Tests
         ZeroLengthPackets();
         IndependentRestore();
         FilterClockRace();
+        EchoFragments();
         PendingReads();
         AppleServiceMessages();
         Frames();

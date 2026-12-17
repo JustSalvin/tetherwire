@@ -4,7 +4,6 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace Tetherwire
@@ -14,73 +13,26 @@ namespace Tetherwire
     {
         internal const string HardwareId = @"USB\VID_05AC&PID_12A8&MI_02";
         const string Prefix = HardwareId + @"\";
-        const string ParentPrefix = @"USB\VID_05AC&PID_12A8\";
         public string Id, Service;
-        public readonly List<Guid> Guids = new List<Guid>();
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_ID_List_SizeW(out int count, string filter, uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_ID_ListW(string filter, [Out] char[] list, int count, uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_Interface_List_SizeW(out int count, ref Guid g, string id,
-                                                             uint flags);
-        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
-        static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n,
-                                                        uint flags);
-        static void Validate(int cr, int count)
-        {
-            if (cr != 0 || count < 1 || count > 4194304)
-                throw new IOException("USB device list unavailable (" + cr + ").");
-        }
-
-        // Enumerate present USB devices.
-        internal static string[] Present()
-        {
-            int n;
-            Validate(CM_Get_Device_ID_List_SizeW(out n, "USB", 0x101), n);
-            char[] names = new char[n];
-            Validate(CM_Get_Device_ID_ListW("USB", names, n, 0x101), n);
-            return new string(names).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-        }
 
         // A single snapshot distinguishes a missing phone from a missing network interface.
         public static Target Find(out bool phonePresent)
         {
             phonePresent = false;
             Target found = null;
-            foreach (string id in Present())
+            foreach (string id in Devices.Present())
             {
-                if (id.StartsWith(ParentPrefix, StringComparison.OrdinalIgnoreCase))
+                if (id.StartsWith(Devices.PhonePrefix, StringComparison.OrdinalIgnoreCase))
                     phonePresent = true;
                 if (!id.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
                     continue;
                 phonePresent = true;
                 if (found != null)
                     throw new IOException("Connect one iPhone at a time.");
-                found = new Target();
-                found.Id = id;
-                using (var node = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id))
-                {
-                    if (node == null)
-                        throw new IOException("Device not present.");
-                    found.Service = node.GetValue("Service", "") as string ?? "";
-                    if (found.IsLibusbK)
-                        using (var key = node.OpenSubKey("Device Parameters"))
-                        {
-                            if (key != null)
-                                foreach (string prop in new[] { "DeviceInterfaceGUIDs",
-                                                                "DeviceInterfaceGUID" })
-                                {
-                                    object x = key.GetValue(prop);
-                                    foreach (string s in x as string[] ?? new string[] { x as string })
-                                    {
-                                        Guid g;
-                                        if (Guid.TryParse(s, out g) && !found.Guids.Contains(g))
-                                            found.Guids.Add(g);
-                                    }
-                                }
-                        }
-                }
+                string service = Devices.Service(id);
+                if (service == null)
+                    throw new IOException("Device not present.");
+                found = new Target { Id = id, Service = service };
             }
             return found;
         }
@@ -94,23 +46,11 @@ namespace Tetherwire
             if (!IsLibusbK)
                 throw new InvalidOperationException("Interface 2 uses " + DriverName +
                                                     " instead of libusbK.");
-            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Guid cls in Guids)
-            {
-                Guid g = cls;
-                int n;
-                Validate(CM_Get_Device_Interface_List_SizeW(out n, ref g, Id, 0), n);
-                var list = new char[n];
-                Validate(CM_Get_Device_Interface_ListW(ref g, Id, list, n, 0), n);
-                foreach (string s in new string(list).Split(new[] { '\0' }))
-                    if (s.StartsWith(@"\\?\USB#VID_05AC&PID_12A8&MI_02#", StringComparison.OrdinalIgnoreCase))
-                        paths.Add(s);
-            }
+            var paths = Devices.Interfaces(Id).FindAll(
+                s => s.StartsWith(@"\\?\USB#VID_05AC&PID_12A8&MI_02#", StringComparison.OrdinalIgnoreCase));
             if (paths.Count != 1)
                 throw new IOException("No libusbK path. Reconnect your iPhone.");
-            foreach (var p in paths)
-                return p;
-            throw new IOException();
+            return paths[0];
         }
     }
 
@@ -193,7 +133,7 @@ namespace Tetherwire
         static void Check(bool success, string op)
         {
             if (!success)
-                throw new Win32Exception(Marshal.GetLastWin32Error(), op + " failed");
+                throw new Win32Exception(Marshal.GetLastWin32Error(), op);
         }
 
         public Usb(Target t)
@@ -286,7 +226,7 @@ namespace Tetherwire
             if (UsbK_SetPipePolicy(h, output, RawIo, 1, ref disabled))
                 restoreWritePolicy = false;
             else
-                Log.Write("Restoring USB write policy: " + Marshal.GetLastWin32Error());
+                Log.Error("Restoring USB write policy", Marshal.GetLastWin32Error());
         }
 
         public byte[] GetMac()
@@ -382,7 +322,7 @@ namespace Tetherwire
         public void Abort(bool read)
         {
             if (!UsbK_AbortPipe(h, read ? input : output))
-                Log.Write("AbortPipe " + Marshal.GetLastWin32Error() + ". Waiting for completion.");
+                Log.Error("Aborting USB transfers", Marshal.GetLastWin32Error()); // The wait for completion follows
             if (!CancelIoEx(file, IntPtr.Zero))
             {
                 int e = Marshal.GetLastWin32Error();
@@ -450,6 +390,15 @@ namespace Tetherwire
             Count = n;
             ov[0] = ov[1] = ov[2] = 0;
             signal.Reset();
+        }
+
+        // The driver still owns the buffer: release it when the transfer completes.
+        public void DisposeWhenDone()
+        {
+            ThreadPool.RegisterWaitForSingleObject(signal, delegate {
+                Active = false;
+                Dispose();
+            }, null, Timeout.Infinite, true);
         }
 
         public void Dispose()
@@ -582,16 +531,15 @@ namespace Tetherwire
             closed = true;
             if (count > 0)
                 pipe.Abort(input);
-            // Drain all pending operations before releasing pinned memory. Reads have no driver timeout:
-            // if one survives the cancel, leave every buffer pinned to the driver, which completes the
-            // requests when the device handle closes.
+            // Drain pending operations before releasing pinned memory. Reads have no driver timeout: one that
+            // survives the cancel completes when the device handle closes, and its buffer is released then.
             while (count > 0)
             {
                 Transfer s = slots[first];
                 if (!pipe.Wait(s, 5000))
                 {
-                    Log.Write("USB transfers did not stop; leaving " + count + " buffers to the driver");
-                    return;
+                    Log.Write("USB transfers did not stop; " + count + " buffers stay with the driver until it completes them");
+                    break;
                 }
                 int ignored;
                 pipe.Finish(s, out ignored, true);
@@ -603,7 +551,12 @@ namespace Tetherwire
                 spare.Dispose();
             foreach (Transfer s in slots)
                 if (s != null)
-                    s.Dispose();
+                {
+                    if (s.Active)
+                        s.DisposeWhenDone();
+                    else
+                        s.Dispose();
+                }
         }
     }
 }

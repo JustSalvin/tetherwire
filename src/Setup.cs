@@ -356,8 +356,9 @@ namespace Tetherwire
             }
         }
 
-        // An optional per-user task runs the protected copy at sign-in.
-        const string TaskName = App.Title;
+        // An optional per-user task runs the protected copy at sign-in. Its name includes the user's SID, so
+        // that administrators sharing the PC each have their own.
+        static string TaskName { get { return App.Title + " " + WindowsIdentity.GetCurrent().User.Value; } }
         static dynamic Scheduler()
         {
             dynamic s = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
@@ -370,7 +371,7 @@ namespace Tetherwire
             try
             {
                 dynamic task = Scheduler().GetFolder(@"\").GetTask(TaskName);
-                return task != null;
+                return task != null && task.Enabled;
             }
             catch (Exception)
             {
@@ -416,46 +417,6 @@ namespace Tetherwire
         {
             Scheduler().GetFolder(@"\").DeleteTask(TaskName, 0);
             Log.Write("Start at sign-in disabled");
-        }
-    }
-
-    // Rotate the local diagnostic log. Never log packet contents. The log lives in the protected data folder:
-    // in the user's profile, any program of that user could redirect the folder and make this elevated
-    // process delete or move other files when it rotates the log.
-    static class Log
-    {
-        static readonly object gate = new object();
-        public static readonly string Path = System.IO.Path.Combine(Setup.DataFolder, "logs", App.Title + ".log");
-        static int folder; // 0 not prepared yet, 1 ready, -1 unusable
-        public static void Write(string text)
-        {
-            try
-            {
-                lock (gate)
-                {
-                    if (folder == 0)
-                    {
-                        folder = -1;
-                        Setup.PrepareDataFolder("logs", true);
-                        folder = 1;
-                    }
-                    if (folder < 0)
-                        return;
-                    var info = new FileInfo(Path);
-                    if (info.Exists && info.Length > 1000000)
-                    {
-                        File.Delete(Path + ".old");
-                        File.Move(Path, Path + ".old");
-                    }
-                    File.AppendAllText(Path,
-                                       DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + text +
-                                           Environment.NewLine,
-                                       Encoding.UTF8);
-                }
-            }
-            catch (Exception)
-            {
-            }
         }
     }
 }

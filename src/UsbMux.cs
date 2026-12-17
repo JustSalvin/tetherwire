@@ -119,47 +119,23 @@ namespace Tetherwire
         ushort txSeq, rxSeq, nextPort = 1;
         MuxConnection active;
 
-        public static void Put32(byte[] b, int o, int v)
-        {
-            b[o] = (byte)(v >> 24);
-            b[o + 1] = (byte)(v >> 16);
-            b[o + 2] = (byte)(v >> 8);
-            b[o + 3] = (byte)v;
-        }
-
-        public static int Get32(byte[] b, int o)
-        {
-            return b[o] << 24 | b[o + 1] << 16 | b[o + 2] << 8 | b[o + 3];
-        }
-
-        static void Put16(byte[] b, int o, int v)
-        {
-            b[o] = (byte)(v >> 8);
-            b[o + 1] = (byte)v;
-        }
-
-        static ushort Get16(byte[] b, int o)
-        {
-            return (ushort)(b[o] << 8 | b[o + 1]);
-        }
-
         public Mux(string path)
         {
             usb = new WinUsb(path);
             try
             {
                 var vh = new byte[12];
-                Put32(vh, 0, 2);
+                Bytes.Put32(vh, 0, 2);
                 Send(ProtoVersion, vh, null, 0, 0);
                 DateTime deadline = DateTime.UtcNow.AddSeconds(5);
                 while (version == 0)
                 {
                     byte[] f = Receive(deadline);
-                    if (Get32(f, 0) != ProtoVersion)
+                    if (Bytes.U32(f, 0) != ProtoVersion)
                         continue;
                     if (f.Length < 20)
                         throw new IOException("Invalid usbmux response.");
-                    int major = Get32(f, 8);
+                    int major = Bytes.U32(f, 8);
                     if (major != 1 && major != 2)
                         throw new IOException("usbmux version " + major + " is unsupported.");
                     version = major;
@@ -183,18 +159,18 @@ namespace Tetherwire
         {
             int hs = HeaderSize, total = hs + header.Length + len;
             var b = new byte[total];
-            Put32(b, 0, proto);
-            Put32(b, 4, total);
+            Bytes.Put32(b, 0, proto);
+            Bytes.Put32(b, 4, total);
             if (version >= 2)
             {
-                Put32(b, 8, unchecked((int)0xFEEDFACE));
+                Bytes.Put32(b, 8, unchecked((int)0xFEEDFACE));
                 if (proto == ProtoSetup)
                 {
                     txSeq = 0;
                     rxSeq = 0xFFFF;
                 }
-                Put16(b, 12, txSeq);
-                Put16(b, 14, rxSeq);
+                Bytes.Put16(b, 12, txSeq);
+                Bytes.Put16(b, 14, rxSeq);
                 txSeq++;
             }
             Buffer.BlockCopy(header, 0, b, hs, header.Length);
@@ -210,7 +186,7 @@ namespace Tetherwire
             {
                 if (pending.Length >= 8)
                 {
-                    int len = Get32(pending, 4);
+                    int len = Bytes.U32(pending, 4);
                     if (len < HeaderSize || len > 1 << 20)
                     {
                         pending = new byte[0];
@@ -224,7 +200,7 @@ namespace Tetherwire
                         Buffer.BlockCopy(pending, len, rest, 0, rest.Length);
                         pending = rest;
                         if (version >= 2 && len >= 16)
-                            rxSeq = Get16(f, 14);
+                            rxSeq = (ushort)Bytes.U16(f, 14);
                         return f;
                     }
                 }
@@ -246,13 +222,13 @@ namespace Tetherwire
         internal void SendTcp(MuxConnection c, byte flags, byte[] data, int off, int len)
         {
             var h = new byte[20];
-            Put16(h, 0, c.Local);
-            Put16(h, 2, c.Remote);
-            Put32(h, 4, (int)c.Seq);
-            Put32(h, 8, (int)c.AckNo);
+            Bytes.Put16(h, 0, c.Local);
+            Bytes.Put16(h, 2, c.Remote);
+            Bytes.Put32(h, 4, (int)c.Seq);
+            Bytes.Put32(h, 8, (int)c.AckNo);
             h[12] = 0x50;
             h[13] = flags;
-            Put16(h, 14, 131072 >> 8);
+            Bytes.Put16(h, 14, 131072 >> 8);
             Send(ProtoTcp, h, data, off, len);
         }
 
@@ -260,13 +236,13 @@ namespace Tetherwire
         internal void Pump(DateTime deadline)
         {
             byte[] f = Receive(deadline);
-            if (Get32(f, 0) != ProtoTcp)
+            if (Bytes.U32(f, 0) != ProtoTcp)
                 return;
             int o = HeaderSize;
             if (f.Length < o + 20)
                 return;
             var c = active;
-            if (c == null || Get16(f, o) != c.Remote || Get16(f, o + 2) != c.Local)
+            if (c == null || (ushort)Bytes.U16(f, o) != c.Remote || (ushort)Bytes.U16(f, o + 2) != c.Local)
                 return;
             byte flags = f[o + 13];
             int data = o + (f[o + 12] >> 4) * 4;
@@ -467,7 +443,7 @@ namespace Tetherwire
                 }
                 c = Open();
                 if (c == null)
-                    return null;
+                    throw new IOException("Apple Mobile Device Service stopped answering.");
                 var q = Request("Connect");
                 q["DeviceID"] = device;
                 q["PortNumber"] = (long)(ushort)IPAddress.HostToNetworkOrder(unchecked((short)port));

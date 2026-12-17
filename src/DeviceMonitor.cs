@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -125,15 +124,6 @@ namespace Tetherwire
                             TurnOnHotspot = "Turn on Personal Hotspot";
         const string Enabling = "Enabling USB tethering";
 
-        internal static string Describe(Exception e)
-        {
-            var w = e as Win32Exception;
-            if (w == null)
-                return e.Message;
-            string native = new Win32Exception(w.NativeErrorCode).Message;
-            return w.Message == native ? native + " (" + w.NativeErrorCode + ")"
-                                       : w.Message + ": " + native + " (" + w.NativeErrorCode + ")";
-        }
         void Show(string s, string d)
         {
             if (state == s && detail == d)
@@ -155,7 +145,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                Log.Write("USB restore failed: " + Describe(e));
+                Log.Write("USB restore failed: " + Log.Describe(e));
             }
             int errors = 0;
             bool asked = false;
@@ -199,7 +189,7 @@ namespace Tetherwire
                     }
                     catch (Exception e)
                     {
-                        Log.Write("USB restore failed: " + Describe(e));
+                        Log.Write("USB restore failed: " + Log.Describe(e));
                     }
                     Show("Disabled", "");
                     lock (sync)
@@ -227,6 +217,7 @@ namespace Tetherwire
                         {
                             modeTried = false;
                             denied = false;
+                            errors = 0; // The next iPhone starts with quick retries.
                             Show(Waiting,
                                  "Connect your iPhone by USB, unlock it and turn on Personal Hotspot.");
                             // WM_DEVICECHANGE wakes the worker. Poll occasionally in case a notification was
@@ -259,6 +250,10 @@ namespace Tetherwire
                             }
                             switch (mode)
                             {
+                            case UsbMode.Result.NoPhone:
+                                modeTried = false; // Unplugged meanwhile: look again.
+                                delay = 1;
+                                break;
                             case UsbMode.Result.Applied:
                                 Show(Enabling,
                                      "The USB connection is restarting. Wait a few seconds.");
@@ -373,10 +368,10 @@ namespace Tetherwire
                             {
                                 errors = 0;
                                 delay = 1;
-                                Show("Connection lost", Describe(e));
-                                Log.Write("Connection lost: " + Describe(e));
+                                Show("Connection lost", Log.Describe(e));
+                                Log.Write("Connection lost: " + Log.Describe(e));
                             }
-                            else if (!online && t != null && !UsbMode.IsPresent(t.Id))
+                            else if (!online && t != null && !Devices.IsPresent(t.Id))
                             {
                                 delay = 1;
                                 Show(Waiting, "");
@@ -395,8 +390,8 @@ namespace Tetherwire
                             else
                             {
                                 delay = Math.Min(30, 2 << Math.Min(4, errors++));
-                                Show(Retrying + delay + " s", Describe(e));
-                                Log.Write("Error: " + Describe(e));
+                                Show(Retrying + delay + " s", Log.Describe(e));
+                                Log.Write("Error: " + Log.Describe(e));
                             }
                         }
                     }
