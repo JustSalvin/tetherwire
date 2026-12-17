@@ -105,3 +105,10 @@ packet filtering and certificate matching offline. No phone or elevation is requ
   `PacketFilter.cs` and `AckBatch.cs` to `Tunnel.cs` and `Routes.cs`.
 - `src/Setup.cs` manages native files, driver installation, startup and logging.
 - `vendor/` contains the embedded dependencies and [third-party notices](THIRD_PARTY.md).
+
+## License
+
+Tetherwire is free for any noncommercial use under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md): you can use, study, modify and
+share it, but not sell it or use it for commercial purposes. The embedded third-party
+components keep [their own licenses](THIRD_PARTY.md).
