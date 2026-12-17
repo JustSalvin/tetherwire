@@ -19,8 +19,6 @@ namespace Tetherwire
     {
         public static readonly string Folder =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), App.Title);
-        static readonly string OldFolder =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), App.OldName);
 
         // SHA-256 of the official Wintun 0.14.1 x64 binary.
         const string WintunPin = "E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE";
@@ -284,18 +282,17 @@ namespace Tetherwire
             return report.ToString();
         }
 
-        static string TrustMarker(StoreName name, string folder = null)
+        static string TrustMarker(StoreName name)
         {
-            return Path.Combine(folder ?? Folder, "driver", DriverCertificate + "." + name + ".installed");
+            return Path.Combine(Folder, "driver", DriverCertificate + "." + name + ".installed");
         }
 
         static void RemoveOwnedCertificates(IEnumerable<StoreName> stores, StringBuilder report)
         {
             foreach (var name in stores)
             {
-                // A certificate trusted by a version from before the rename has its marker in the old folder.
-                string marker = TrustMarker(name), old = TrustMarker(name, OldFolder);
-                if (!File.Exists(marker) && !File.Exists(old))
+                string marker = TrustMarker(name);
+                if (!File.Exists(marker))
                     continue;
                 var store = new X509Store(name, StoreLocation.LocalMachine);
                 try
@@ -307,9 +304,7 @@ namespace Tetherwire
                         store.Remove(c);
                         report.AppendLine("Removed certificate from " + name + ".");
                     }
-                    foreach (string m in new[] { marker, old })
-                        if (File.Exists(m))
-                            File.Delete(m);
+                    File.Delete(marker);
                 }
                 finally
                 {
@@ -413,55 +408,6 @@ namespace Tetherwire
             action.WorkingDirectory = Folder;
             root.RegisterTaskDefinition(TaskName, def, 6, sid, null, 3, null);
             Log.Write("Start at sign-in enabled");
-        }
-
-        // Before the rename the task was named iPhoneUSB and ran %ProgramFiles%\iPhoneUSB\iPhoneUSB.exe. Replace
-        // it with this version's task, so sign-in no longer starts the old copy. Other tasks stay untouched.
-        public static void MigrateAutostart()
-        {
-            dynamic root, old;
-            try
-            {
-                root = Scheduler().GetFolder(@"\");
-                old = root.GetTask(App.OldName);
-            }
-            catch (Exception)
-            {
-                return; // No task from before the rename
-            }
-            try
-            {
-                // Only an enabled task of this user that runs the old copy: a task of another user stays
-                // theirs, and the single-instance mutexes keep the two versions apart.
-                dynamic actions = old.Definition.Actions;
-                if (!(bool)old.Enabled || !SameUser((string)old.Definition.Principal.UserId) ||
-                    actions.Count != 1 || !String.Equals((string)actions[1].Path,
-                                                         Path.Combine(OldFolder, App.OldName + ".exe"),
-                                                         StringComparison.OrdinalIgnoreCase))
-                    return;
-                EnableAutostart();
-                root.DeleteTask(App.OldName, 0);
-                Log.Write("Moved start at sign-in from the task of the previous version");
-            }
-            catch (Exception e)
-            {
-                Log.Write("Could not move start at sign-in from the previous version: " + DeviceMonitor.Describe(e));
-            }
-        }
-
-        static bool SameUser(string account)
-        {
-            try
-            {
-                var sid = account.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase)
-                              ? new SecurityIdentifier(account)
-                              : (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
-                return sid == WindowsIdentity.GetCurrent().User;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
         }
 
         public static void DisableAutostart()

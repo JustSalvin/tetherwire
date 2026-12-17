@@ -18,8 +18,6 @@ namespace Tetherwire
     static class App
     {
         public const string Title = "Tetherwire";
-        // Before the rename: the single-instance mutex, the folders and the sign-in task used this name.
-        public const string OldName = "iPhoneUSB";
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetDefaultDllDirectories(uint flags);
 
@@ -37,20 +35,16 @@ namespace Tetherwire
                 if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
                          .IsInRole(WindowsBuiltInRole.Administrator))
                     throw new InvalidOperationException("Run " + Title + " as administrator.");
-                bool first, noOld;
-                // Never run next to a copy from before the rename either: both would drive the same phone.
+                bool first;
                 using (var guard = new Mutex(false, @"Global\" + Title, out first))
-                using (var old = new Mutex(false, @"Global\" + OldName + "-Portable", out noOld))
                 {
-                    if (!first || !noOld)
+                    if (!first)
                     {
                         if (!login)
-                            MessageBox.Show(first ? "The previous version (iPhone USB) is running. Exit it first."
-                                                  : Title + " is already running. Look for its icon in the system tray.",
+                            MessageBox.Show(Title + " is already running. Look for its icon in the system tray.",
                                             Title);
                         return;
                     }
-                    Setup.MigrateAutostart();
                     Tunnel.CheckLayout();
                     using (var tray = new Tray())
                         Application.Run(tray);

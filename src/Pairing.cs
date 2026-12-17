@@ -26,8 +26,7 @@ namespace Tetherwire
         static extern int CM_Get_Device_Interface_ListW(ref Guid g, string id, [Out] char[] list, int n,
                                                         uint flags);
 
-        // Named as before the rename, so filters saved by an earlier version stay restorable.
-        const string SavedFilters = App.OldName + "UpperFilters";
+        const string SavedFilters = App.Title + "UpperFilters";
 
         // Preserve unrelated filters and save the original order before restarting WinUSB.
         static bool RemoveAppleFilters(string id)

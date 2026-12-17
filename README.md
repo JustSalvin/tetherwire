@@ -62,25 +62,6 @@ reports what it removed. It only removes certificate entries it recorded adding.
 Unplug and reconnect the phone so Windows can bind the Apple driver if available.
 This keeps pairing records and logs on the PC.
 
-## Upgrading from iPhone USB
-
-Tetherwire was called iPhone USB before. On its first start it takes over from
-that version without moving or deleting anything:
-
-- It reads pairing records where the old version left them, under
-  `%ProgramData%\iPhoneUSB`, so the iPhone does not ask to trust the PC again.
-  Like its own records, it uses them only if an administrator wrote them.
-- If **Start at sign-in** was on for the same Windows user, it replaces the
-  `iPhoneUSB` scheduled task with its own `Tetherwire` task.
-- It does not start while the old version is running.
-- It still restores the Apple USB settings saved by the old version. **Remove
-  iPhone driver...** also removes the certificate entries the old version
-  recorded adding in `%ProgramFiles%\iPhoneUSB\driver`.
-
-Keep `%ProgramFiles%\iPhoneUSB` until you remove the driver, and keep
-`%ProgramData%\iPhoneUSB` while you need its pairing records. The old log folder
-`%LOCALAPPDATA%\iPhoneUSB` is no longer used.
-
 ## Troubleshooting
 
 - **Missing driver** — Open the tray menu and choose **Install iPhone driver...**

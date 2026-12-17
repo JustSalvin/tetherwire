@@ -14,10 +14,6 @@ namespace Tetherwire
     {
         // Only administrators and SYSTEM can access machine-wide records.
         static readonly string Folder = Path.Combine(Setup.DataFolder, "pairing");
-        // Records of earlier versions stay readable where they are, without moving or deleting credentials:
-        // the folder from before the rename, and the older Italian one.
-        const string LegacyDirectory = "autorizzazioni";
-        DataProtectionScope scope = DataProtectionScope.LocalMachine;
         static readonly SecurityIdentifier Administrators =
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
 
@@ -61,20 +57,10 @@ namespace Tetherwire
 
         public static PairingRecord Load(string udid)
         {
-            string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                   file = udid + ".plist";
             var r = new PairingRecord { Udid = udid };
-            string path = Array.Find(new[] { PathOf(udid), Path.Combine(common, App.OldName, "pairing", file),
-                                             Path.Combine(common, App.OldName, LegacyDirectory, file) },
-                                     WrittenByAdmin);
-            if (path == null)
-            {
-                path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                    App.OldName, LegacyDirectory, file);
-                if (!File.Exists(path))
-                    return null;
-                r.scope = DataProtectionScope.CurrentUser;
-            }
+            string path = PathOf(udid);
+            if (!WrittenByAdmin(path))
+                return null;
             try
             {
                 var d = Plist.Read(File.ReadAllBytes(path));
@@ -88,7 +74,7 @@ namespace Tetherwire
                 if (d.TryGetValue("EscrowBag", out bag))
                     r.Escrow = bag as byte[];
                 // A host key this PC or user can no longer decrypt makes the record useless: pair again.
-                byte[] key = ProtectedData.Unprotect(r.identity, null, r.scope);
+                byte[] key = ProtectedData.Unprotect(r.identity, null, DataProtectionScope.LocalMachine);
                 Array.Clear(key, 0, key.Length);
                 return r;
             }
@@ -144,7 +130,7 @@ namespace Tetherwire
 
         public X509Certificate2 Identity()
         {
-            byte[] pfx = ProtectedData.Unprotect(identity, null, scope);
+            byte[] pfx = ProtectedData.Unprotect(identity, null, DataProtectionScope.LocalMachine);
             try
             {
                 return new X509Certificate2(pfx, (string)null, X509KeyStorageFlags.MachineKeySet);

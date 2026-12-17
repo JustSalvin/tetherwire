@@ -13,10 +13,8 @@ namespace Tetherwire
     {
         const string ParentPrefix = @"USB\VID_05AC&PID_12A8\";
         const string ValueName = "OriginalConfigurationValue";
-        // The saved values keep the name from before the rename, so settings saved by an earlier version stay
-        // restorable.
-        const string AppleFilter = "AppleLowerFilter", SavedFilters = App.OldName + "LowerFilters",
-                     SavedValue = App.OldName + "ConfigurationValue";
+        const string AppleFilter = "AppleLowerFilter", SavedFilters = App.Title + "LowerFilters",
+                     SavedValue = App.Title + "ConfigurationValue";
         static readonly Guid HubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
@@ -247,7 +245,7 @@ namespace Tetherwire
                 object old = k.GetValue(ValueName);
                 if (!(old is int && (int)old == index))
                 {
-                    // An empty string records an absent value. Earlier versions saved existing DWORDs.
+                    // An empty string records an absent value.
                     if (k.GetValue(SavedValue) == null)
                     {
                         if (old == null)
