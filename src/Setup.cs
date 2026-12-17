@@ -388,14 +388,26 @@ namespace Tetherwire
             }
         }
 
+        // The running executable, open from the start so that nobody can rename or replace it before Start at
+        // sign-in copies it to run elevated.
+        static FileStream image;
+
+        internal static void HoldImage()
+        {
+            image = new FileStream(Application.ExecutablePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+
         public static void EnableAutostart()
         {
             PrepareFolder(Folder);
             string target = Path.Combine(Folder, App.Title + ".exe");
-            string self = Application.ExecutablePath;
-            if (!String.Equals(Path.GetFullPath(self), Path.GetFullPath(target),
-                               StringComparison.OrdinalIgnoreCase))
-                WriteIfDifferent(target, File.ReadAllBytes(self));
+            if (!String.Equals(image.Name, Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
+                using (var copy = new MemoryStream())
+                {
+                    image.Position = 0;
+                    image.CopyTo(copy);
+                    WriteIfDifferent(target, copy.ToArray());
+                }
             string sid = UserSid();
             dynamic scheduler = Scheduler();
             dynamic root = scheduler.GetFolder(@"\");
@@ -410,6 +422,7 @@ namespace Tetherwire
             def.Settings.StopIfGoingOnBatteries = false;
             def.Settings.MultipleInstances = 2;
             def.Settings.StartWhenAvailable = true;
+            def.Settings.Priority = 4; // Normal: the default, 7, runs the packet threads below normal priority
             dynamic trigger = def.Triggers.Create(9);
             trigger.UserId = sid;
             trigger.Delay = "PT10S";

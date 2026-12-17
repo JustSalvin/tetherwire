@@ -51,11 +51,17 @@ namespace Tetherwire
         // unplugged iPhone.
         internal static string[] Present()
         {
-            int n;
-            Validate(CM_Get_Device_ID_List_SizeW(out n, "USB", 0x101), n, "USB device list");
-            var names = new char[n];
-            Validate(CM_Get_Device_ID_ListW("USB", names, n, 0x101), n, "USB device list");
-            return Split(names);
+            for (int attempt = 0; ; attempt++)
+            {
+                int n;
+                Validate(CM_Get_Device_ID_List_SizeW(out n, "USB", 0x101), n, "USB device list");
+                var names = new char[n];
+                int cr = CM_Get_Device_ID_ListW("USB", names, n, 0x101);
+                if (cr == 0x1A && attempt < 2) // CR_BUFFER_SMALL: a device arrived meanwhile
+                    continue;
+                Validate(cr, n, "USB device list");
+                return Split(names);
+            }
         }
 
         internal static bool IsPresent(string id)

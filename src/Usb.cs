@@ -179,7 +179,7 @@ namespace Tetherwire
                 }
                 if (input == 0 || output == 0 || OutputPacketSize < 8)
                     throw new InvalidDataException("Missing bulk endpoints");
-                Check(UsbK_GetCurrentAlternateSetting(h, out prev), "Reading USB configuration");
+                Check(UsbK_GetCurrentAlternateSetting(h, out prev), "Reading the USB alternate setting");
                 Timeout(0, 2000);
             }
             catch
@@ -261,7 +261,7 @@ namespace Tetherwire
         {
             if (prev != 1)
             {
-                Check(UsbK_SetCurrentAlternateSetting(h, 1), "Selecting configuration");
+                Check(UsbK_SetCurrentAlternateSetting(h, 1), "Selecting the USB alternate setting");
                 switched = true;
             }
             Timeout(input, 650);

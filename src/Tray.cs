@@ -51,6 +51,7 @@ namespace Tetherwire
                                             Title);
                         return;
                     }
+                    Setup.HoldImage();
                     Tunnel.CheckLayout();
                     using (var tray = new Tray())
                         Application.Run(tray);
@@ -69,8 +70,16 @@ namespace Tetherwire
     {
         public event Action DevicesChanged;
         public event Action<bool> Sleeping;
+        public event Action CloseRequested; // A close request or the end of the Windows session
         protected override void WndProc(ref Message message)
         {
+            const int WM_CLOSE = 0x10, WM_ENDSESSION = 0x16;
+            if (message.Msg == WM_CLOSE || message.Msg == WM_ENDSESSION && message.WParam != IntPtr.Zero)
+            {
+                if (CloseRequested != null)
+                    CloseRequested();
+                return;
+            }
             const int WM_DEVICECHANGE = 0x0219, DBT_DEVNODES_CHANGED = 7;
             // SystemEvents.PowerModeChanged misses PBT_APMRESUMEAUTOMATIC, the one sent on every resume.
             const int WM_POWERBROADCAST = 0x0218, PBT_APMSUSPEND = 4, PBT_APMRESUMEAUTOMATIC = 0x12;
@@ -104,15 +113,16 @@ namespace Tetherwire
         Icon online, offline, warning;
         bool darkIcons;
         long lastRx, lastTx, lastTicks;
-        string asked; // The request last shown in a balloon
+        string asked; // The request last shown in a balloon or prompt
         Session lastSession;
         volatile bool closing;
 
         public Tray()
         {
             IntPtr handle = ui.Handle; // Create the window before the worker can invoke UI callbacks.
-            monitor = new DeviceMonitor(AskDriver, StateChanged);
+            monitor = new DeviceMonitor(InstallDriver, StateChanged);
             ui.DevicesChanged += monitor.DeviceChanged;
+            ui.CloseRequested += Quit;
             ui.Sleeping += monitor.SetSleeping;
             status = new TrayMenu.Item { Text = "Starting", Enabled = false };
             detail = new TrayMenu.Item { Enabled = false };
@@ -121,7 +131,7 @@ namespace Tetherwire
                 monitor.SetEnabled(!monitor.Enabled);
                 Refresh();
             } };
-            driver = new TrayMenu.Item { Text = "Install iPhone driver...", Click = delegate { monitor.RequestDriver(); } };
+            driver = new TrayMenu.Item { Text = "Install iPhone driver...", Click = delegate { AskDriver(); } };
             autostart = new TrayMenu.Item { Text = "Start at sign-in", Click = delegate { ToggleAutostart(); } };
             options = new TrayMenu.Item { Text = "Options", Items = new[] {
                 autostart, new TrayMenu.Item { Text = "Open log", Click = delegate { OpenLog(); } },
@@ -263,7 +273,7 @@ namespace Tetherwire
                     items.Add(speed);
                 items.Add(TrayMenu.Item.Separator);
                 items.Add(toggle);
-                if (monitor.NeedsDriver)
+                if (monitor.MissingDriver != null)
                     items.Add(driver);
                 items.AddRange(new[] { options, TrayMenu.Item.Separator, exit });
                 tick.Enabled = monitor.Current != null;
@@ -327,7 +337,7 @@ namespace Tetherwire
             else
                 lastSession = null;
             Icon[] old = DrawIcons();
-            Icon next = on ? online : monitor.NeedsDriver || s.StartsWith(DeviceMonitor.Retrying) ? warning : offline;
+            Icon next = on ? online : monitor.MissingDriver != null || s.StartsWith(DeviceMonitor.Retrying) ? warning : offline;
             if (icon.Icon != next)
                 icon.Icon = next;
             if (old != null)
@@ -338,6 +348,11 @@ namespace Tetherwire
             // Show each request once until the iPhone connects or goes away: retries pass through other states.
             if (on || s == DeviceMonitor.Waiting)
                 asked = null;
+            else if (s != asked && s == DeviceMonitor.DriverRequired)
+            {
+                asked = s;
+                ui.BeginInvoke(new Action(AskDriver)); // After this refresh, outside the caller's menu or timer
+            }
             else if (s != asked && d.Length > 0 &&
                      (s == DeviceMonitor.TrustComputer || s == DeviceMonitor.Unlock || s == DeviceMonitor.TurnOnHotspot))
             {
@@ -361,66 +376,41 @@ namespace Tetherwire
             }
         }
 
-        // Ask on the UI thread and install on the worker. Exit and driver removal wait for the worker, so it waits
-        // for the answer only until the request is cancelled, and a cancelled request shows no prompt.
-        bool AskDriver(Target t)
+        // Asked once when the worker finds the wrong driver, and from the menu. The worker installs.
+        void AskDriver()
         {
-            var gate = new object();
-            bool done = false, yes = false, cancelled = false;
-            Exception error = null;
-            ui.BeginInvoke(new Action(delegate {
-                lock (gate)
-                    if (cancelled || SessionStop.Stop || closing)
-                        return;
-                bool answer = false;
-                Exception failed = null;
-                asking = true; // The menu stays closed while the prompt is open.
-                try
-                {
-                    answer = OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
+            string name = monitor.MissingDriver;
+            if (closing || asking || name == null)
+                return;
+            bool yes;
+            asking = true; // The menu stays closed while the prompt is open.
+            try
+            {
+                yes = OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
                                  "one-time installation on this PC.\n\n" +
                                      "Windows will make these changes.\n" +
                                      "- Trust the driver certificate created by Zadig in the machine-wide Root " +
                                      "and Trusted Publishers stores.\n" +
-                                     "- Switch the iPhone network interface from \"" + t.DriverName +
+                                     "- Switch the iPhone network interface from \"" + name +
                                      "\" to libusbK.\n" +
                                      ("- Apple USB tethering will be unavailable until you remove this " +
                                       "driver.\n\n") +
                                      "Install the driver now?",
                                  MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                                  MessageBoxDefaultButton.Button1) == DialogResult.Yes;
-                }
-                catch (Exception e)
-                {
-                    failed = e;
-                }
-                finally
-                {
-                    asking = false;
-                }
-                lock (gate)
-                {
-                    yes = answer;
-                    error = failed;
-                    done = true;
-                    Monitor.PulseAll(gate);
-                }
-            }));
-            lock (gate)
-            {
-                while (!done && !SessionStop.Stop)
-                    Monitor.Wait(gate, 250);
-                cancelled = !done;
             }
-            if (cancelled || SessionStop.Stop)
-                return false;
-            if (error != null)
-                throw new IOException("Could not ask about the driver: " + error.Message, error);
-            if (!yes)
+            finally
             {
+                asking = false;
+            }
+            if (yes)
+                monitor.RequestDriver();
+            else
                 Log.Write("User declined driver installation.");
-                return false;
-            }
+        }
+
+        bool InstallDriver(Target t)
+        {
             try
             {
                 bool reboot = Setup.InstallDriver();

@@ -117,7 +117,8 @@ namespace Tetherwire
     sealed class Mux : IDisposable
     {
         const int ProtoVersion = 0, ProtoSetup = 2, ProtoTcp = 6;
-        const byte Syn = 0x02, Rst = 0x04, Ack = 0x10, Fin = 0x01;
+        internal const byte Ack = 0x10;
+        const byte Syn = 0x02, Rst = 0x04, Fin = 0x01;
         readonly WinUsb usb;
         readonly byte[] chunk = new byte[65536];
         byte[] pending = new byte[0];
@@ -363,7 +364,7 @@ namespace Tetherwire
                 if (State != 1)
                     throw new IOException("The iPhone closed the connection.");
                 int n = Math.Min(count, 16384);
-                mux.SendTcp(this, 0x10, buffer, offset, n);
+                mux.SendTcp(this, Mux.Ack, buffer, offset, n);
                 Seq += (uint)n;
                 offset += n;
                 count -= n;

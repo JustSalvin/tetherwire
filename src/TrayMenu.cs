@@ -108,6 +108,8 @@ namespace Tetherwire
         // Change a line while the menu is open. The menu keeps the width it opened with.
         public void SetText(Item item, string text)
         {
+            if (item.Text == text)
+                return;
             item.Text = text;
             if (open == IntPtr.Zero || item.Id == 0)
                 return;

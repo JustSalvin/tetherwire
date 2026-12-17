@@ -12,13 +12,14 @@ namespace Tetherwire
         readonly ManualResetEvent idle = new ManualResetEvent(false), paused = new ManualResetEvent(false);
         readonly object sync = new object();
         readonly Thread worker;
-        readonly Func<Target, bool> askDriver;
+        readonly Func<Target, bool> install;
         readonly Action changed;
         volatile bool enabled = true, quit, driverRequested, watchDevices, sleeping;
         volatile Session current;
         volatile Tuple<string, string> status = Tuple.Create("Starting", ""); // State and detail, read together
-        volatile bool needsDriver;
-        bool modeTried, denied, settled;
+        volatile string missingDriver; // The driver on the network interface when it is not libusbK
+        bool modeTried, denied;
+        long missingSince; // When the iPhone was first seen without its network interface
         int revision;
         long onlineSince;
         public bool Enabled { get { return enabled; } }
@@ -29,12 +30,12 @@ namespace Tetherwire
 
         public Session Current { get { return current; } }
 
-        public bool NeedsDriver { get { return needsDriver; } }
+        public string MissingDriver { get { return missingDriver; } }
 
-        // The driver prompt returns true after a successful installation.
-        public DeviceMonitor(Func<Target, bool> askDriver, Action changed)
+        // install runs on the worker after RequestDriver and returns true once the driver is installed.
+        public DeviceMonitor(Func<Target, bool> install, Action changed)
         {
-            this.askDriver = askDriver;
+            this.install = install;
             this.changed = changed;
             worker = new Thread(Loop);
             worker.IsBackground = true;
@@ -95,10 +96,16 @@ namespace Tetherwire
             return idle.WaitOne(10000);
         }
 
+        // The user agreed to install the driver for the iPhone connected now.
         public void RequestDriver()
         {
-            driverRequested = true;
-            wake.Set();
+            lock (sync)
+            {
+                if (!enabled || quit || missingDriver == null)
+                    return;
+                driverRequested = true;
+                wake.Set();
+            }
         }
 
         public void Quit()
@@ -121,7 +128,7 @@ namespace Tetherwire
         // States the tray reacts to.
         public const string Waiting = "Waiting for iPhone", Connected = "Connected", Retrying = "Retrying in ",
                             TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
-                            TurnOnHotspot = "Turn on Personal Hotspot";
+                            TurnOnHotspot = "Turn on Personal Hotspot", DriverRequired = "Driver required";
         const string Enabling = "Enabling USB tethering";
 
         void Show(string s, string d)
@@ -147,7 +154,6 @@ namespace Tetherwire
                 Log.Write("USB restore failed: " + Log.Describe(e));
             }
             int errors = 0;
-            bool asked = false;
             while (true)
             {
                 int rev;
@@ -167,7 +173,7 @@ namespace Tetherwire
                 {
                     // Asleep: keep the USB settings and wait for the PC to wake up.
                     watchDevices = false;
-                    needsDriver = false;
+                    missingDriver = null;
                     Show("Paused", "The connection resumes when the PC wakes up.");
                     paused.Set();
                     wake.WaitOne();
@@ -179,7 +185,7 @@ namespace Tetherwire
                 if (!active)
                 {
                     watchDevices = false;
-                    needsDriver = false;
+                    missingDriver = null;
                     modeTried = false;
                     driverRequested = false;
                     try
@@ -207,11 +213,11 @@ namespace Tetherwire
                     bool present;
                     t = Target.Find(out present);
                     if (t != null || !present)
-                        settled = false;
+                        missingSince = 0;
                     if (t == null)
                     {
-                        needsDriver = false;
-                        asked = false;
+                        missingDriver = null;
+                        driverRequested = false;
                         if (!present)
                         {
                             modeTried = false;
@@ -223,13 +229,15 @@ namespace Tetherwire
                             // missed.
                             delay = 30;
                         }
-                        else if (!settled)
+                        else if (missingSince == 0 || Stopwatch.GetTimestamp() - missingSince < 4 * Stopwatch.Frequency)
                         {
-                            // Windows adds the iPhone's interfaces one by one: give the network interface a few
-                            // seconds before changing USB settings or telling the user to reconnect.
-                            settled = true;
+                            // Windows adds the iPhone's interfaces one by one, each with a device notification:
+                            // give the network interface a few seconds before changing USB settings or telling
+                            // the user to reconnect.
+                            if (missingSince == 0)
+                                missingSince = Stopwatch.GetTimestamp();
                             Show("Connecting to iPhone", "Waiting for its USB network interface.");
-                            delay = 3;
+                            delay = 1;
                         }
                         else if (!modeTried)
                         {
@@ -282,23 +290,24 @@ namespace Tetherwire
                     }
                     else if (!t.IsLibusbK)
                     {
-                        needsDriver = true;
-                        Show("Driver required", "The USB network interface uses " + t.DriverName +
-                                                    ". Choose \"Install iPhone driver\".");
-                        if (!asked || driverRequested)
+                        missingDriver = t.DriverName;
+                        if (driverRequested)
                         {
                             watchDevices = false;
-                            asked = true;
                             driverRequested = false;
-                            Show("Installing driver", "Follow the prompts to continue.");
-                            delay = askDriver(t) ? 1 : 3;
+                            Show("Installing driver", "");
+                            delay = install(t) ? 1 : 3;
                         }
                         else
+                        {
+                            Show(DriverRequired, "The USB network interface uses " + t.DriverName +
+                                                 ". Choose \"Install iPhone driver\".");
                             delay = 30;
+                        }
                     }
                     else
                     {
-                        needsDriver = false;
+                        missingDriver = null;
                         if (denied)
                         {
                             Show("Trust request declined",

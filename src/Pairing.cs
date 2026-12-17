@@ -409,7 +409,6 @@ namespace Tetherwire
             if (data.Length >= 6 && Encoding.ASCII.GetString(data, 0, 6) == "bplist")
                 throw new IOException("Binary property lists are unsupported.");
             var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
-            // Keep strings that contain only whitespace.
             // Lockdown replies nest a few levels. Refuse deeper documents before building the tree, whose text
             // properties recurse: a device posing as an iPhone could otherwise overflow the stack, which ends the
             // process without cleanup. The reader itself does not recurse.
@@ -417,7 +416,7 @@ namespace Tetherwire
                 while (r.Read())
                     if (r.Depth > MaxDepth)
                         throw new IOException("Property list nested too deeply.");
-            var doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
+            var doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true }; // Keep whitespace strings
             using (var r = XmlReader.Create(new MemoryStream(data), settings))
                 doc.Load(r);
             XmlElement root = doc.DocumentElement;
