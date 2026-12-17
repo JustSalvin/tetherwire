@@ -16,6 +16,9 @@ Actual speed depends on the phone, cellular network and USB connection.
 
 - Windows 10 or 11, x64, with .NET Framework 4.8 and administrator access.
 - One unlocked iPhone, a USB data cable and a mobile plan with Personal Hotspot.
+  A USB 2 cable, like the one in the iPhone's box, limits the speed to about
+  300 Mbit/s. iPhones with a USB 3 port (Pro models since the iPhone 15 Pro)
+  go faster with a USB 3 cable.
 - The bundled driver targets `USB\VID_05AC&PID_12A8&MI_02`. Pairing goes through
   Apple Mobile Device Service when it runs, otherwise WinUSB on interface 1.
   Other USB hardware IDs are unsupported.
