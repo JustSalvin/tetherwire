@@ -42,7 +42,7 @@ namespace Tetherwire
                 AppDomain.CurrentDomain.UnhandledException += (s, e) =>
                 {
                     Log.Write("Crash: " + e.ExceptionObject);
-                    Tray.RestoreApple();
+                    UsbMode.Close();
                 };
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -524,32 +524,32 @@ namespace Tetherwire
             }
         }
 
-        // Restored USB settings take effect on the next cable connection.
-        // The last restore: no USB change starts afterwards, even if the worker is still running.
-        internal static void RestoreApple()
-        {
-            try
-            {
-                UsbMode.Reset(true);
-            }
-            catch (Exception e)
-            {
-                Log.Write("Could not restore Apple settings: " + Log.Describe(e));
-            }
-        }
-
         internal void Quit()
         {
             if (closing)
                 return;
             closing = true;
-            tick.Stop();
-            icon.Text = App.Title + " - closing";
             monitor.Quit(); // First no new work, such as a driver installation, starts
-            RestoreApple(); // Then at once: Windows may end the process while the worker stops
+            UsbMode.Close(); // Then at once: Windows may end the process while the worker stops
+            try
+            {
+                tick.Stop();
+                icon.Text = App.Title + " - closing";
+            }
+            catch (Exception e) // The interface may be gone after Application.Run failed
+            {
+                Log.Write("Closing: " + Log.Describe(e));
+            }
             monitor.Join();
-            icon.Visible = false;
-            ExitThread();
+            try
+            {
+                icon.Visible = false;
+                ExitThread();
+            }
+            catch (Exception e)
+            {
+                Log.Write("Closing: " + Log.Describe(e));
+            }
         }
 
         protected override void Dispose(bool disposing)

@@ -37,7 +37,7 @@ namespace Tetherwire
         [DllImport(Dll)]
         static extern void WintunSendPacket(IntPtr s, IntPtr packet);
         [DllImport("kernel32.dll", SetLastError = true)]
-        static extern uint WaitForSingleObject(IntPtr h, uint ms);
+        static extern uint WaitForMultipleObjects(int count, IntPtr[] handles, bool all, uint ms);
         [DllImport("cfgmgr32.dll")]
         static extern uint CMP_WaitNoPendingInstallEvents(uint ms);
         [StructLayout(LayoutKind.Explicit, Size = 80)]
@@ -74,7 +74,8 @@ namespace Tetherwire
         [DllImport("iphlpapi.dll")]
         static extern uint GetBestInterface(uint dst, out uint idx);
 
-        IntPtr adapter, session, signal;
+        IntPtr adapter, session;
+        IntPtr[] waits; // The adapter's read event, then the session stop
         Row row;
         bool assigned;
         public uint Index { get; private set; }
@@ -84,9 +85,10 @@ namespace Tetherwire
         {
             Row initial;
             InitializeUnicastIpAddressEntry(out initial);
-            if (IntPtr.Size != 8 || initial.Prefix != 255 || initial.Valid != uint.MaxValue ||
-                initial.Preferred != uint.MaxValue)
-                throw new IOException("Windows 10 or 11 x64 is required.");
+            // Version 2004 (build 19041) added SetInterfaceDnsSettings.
+            if (IntPtr.Size != 8 || Environment.OSVersion.Version.Build < 19041 || initial.Prefix != 255 ||
+                initial.Valid != uint.MaxValue || initial.Preferred != uint.MaxValue)
+                throw new IOException("Windows 10 (version 2004 or later) or 11, x64, is required.");
         }
 
         // Reject local networks that overlap the hotspot subnet.
@@ -158,7 +160,7 @@ namespace Tetherwire
                 throw new OperationCanceledException();
             const uint ringCapacity = 2 * 1024 * 1024;
             session = Handle(WintunStartSession(adapter, ringCapacity), "Starting Wintun session");
-            signal = Handle(WintunGetReadWaitEvent(session), "Wintun event");
+            waits = new[] { Handle(WintunGetReadWaitEvent(session), "Wintun event"), SessionStop.Handle };
             InitializeUnicastIpAddressEntry(out row);
             WintunGetAdapterLUID(adapter, out row.Luid);
             uint idx;
@@ -175,13 +177,15 @@ namespace Tetherwire
             row.Valid = row.Preferred = (uint)left;
             Routes.Check(CreateUnicastIpAddressEntry(ref row), "Assigning IPv4 address");
             assigned = true;
-            for (int i = 0; i < 40 && !SessionStop.WaitForStop(125); i++)
+            for (int i = 0; i <= 40; i++)
             {
                 Row r = row;
                 uint best;
                 if (GetUnicastIpAddressEntry(ref r) == 0 && r.Dad == 4 &&
                     GetBestInterface(BitConverter.ToUInt32(Lease.Phone, 0), out best) == 0 && best == idx)
                     return;
+                if (i == 40 || SessionStop.WaitForStop(125))
+                    break;
             }
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
@@ -217,7 +221,7 @@ namespace Tetherwire
         }
 
         // Copy the IP packet after the Ethernet header. Return -1 to retry (also after dropping an oversized
-        // packet) or zero after waiting 500 ms with nothing to send.
+        // packet or on a stop) or zero after waiting 500 ms with nothing to send.
         public int Take(byte[] b, Action beforeWait)
         {
             uint size;
@@ -228,10 +232,10 @@ namespace Tetherwire
                 if (e != 259)
                     throw new Win32Exception(e, "Reading network adapter");
                 beforeWait();
-                uint result = WaitForSingleObject(signal, 500);
+                uint result = WaitForMultipleObjects(2, waits, false, 500);
                 if (result == uint.MaxValue)
                     throw new Win32Exception(Marshal.GetLastWin32Error());
-                return result == 0 ? -1 : 0;
+                return result == 258 ? 0 : -1; // WAIT_TIMEOUT
             }
             try
             {

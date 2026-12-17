@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
 using System.Net.Security;
 using System.Security;
@@ -100,7 +99,7 @@ namespace Tetherwire
                     if (service != null)
                     {
                         Log.Write("Pairing through Apple Mobile Device Service");
-                        using (SessionStop.Interrupt(service.Close)) // Its reads wait up to 5 s each
+                        using (SessionStop.Interrupt(service.Close)) // Stop does not wait for a read to time out
                             Activate(service, show);
                         return null;
                     }
@@ -205,7 +204,7 @@ namespace Tetherwire
                 p["ProtocolVersion"] = "2";
                 p["PairingOptions"] = options;
                 r = ld.Call(p);
-                string err = Str(r, "Error");
+                string err = r.ContainsKey("Error") ? Str(r, "Error") ?? "unknown error" : null;
                 if (err == null)
                 {
                     rec.Save(); // The escrow bag in the reply is not kept: nothing here uses it
@@ -252,7 +251,12 @@ namespace Tetherwire
             using (var cert = rec.Identity())
             using (var device = new X509Certificate2(rec.Device))
             using (var tls = new SslStream(new Bounded(plain, 30), true,
-                (sender, peer, chain, errors) => !(mismatch = !PairingRecord.MatchesDevice(device, peer)),
+                (sender, peer, chain, errors) =>
+                {
+                    bool ok = PairingRecord.MatchesDevice(device, peer);
+                    mismatch = !ok;
+                    return ok;
+                },
                 (sender, host, list, remote, issuers) => cert))
             {
                 try
@@ -265,6 +269,14 @@ namespace Tetherwire
                     if (mismatch)
                         throw new IOException("The iPhone's key does not match the one saved when it trusted this " +
                                               "PC.", e);
+                    throw;
+                }
+                catch (IOException e) // SslStream wraps what Bounded throws
+                {
+                    if (e.InnerException is OperationCanceledException)
+                        throw new OperationCanceledException();
+                    if (e.InnerException is TimeoutException)
+                        throw new TimeoutException(e.InnerException.Message, e);
                     throw;
                 }
                 Log.Write("Opened iPhone session (" + tls.SslProtocol + ")");
@@ -329,27 +341,21 @@ namespace Tetherwire
         {
             var b = new byte[n];
             int timeout = s.CanTimeout ? s.ReadTimeout : 0;
-            try
+            for (int got = 0; got < n;)
             {
-                for (int got = 0; got < n;)
-                {
-                    if (SessionStop.Stop)
-                        throw new OperationCanceledException();
-                    if (deadline.Passed)
-                        throw new TimeoutException("The iPhone answered too slowly.");
-                    if (timeout > 0)
-                        s.ReadTimeout = Math.Min(timeout, deadline.Left); // No read past the deadline
-                    int r = s.Read(b, got, n - got);
-                    if (r <= 0)
-                        throw new IOException("The connection to the iPhone closed.");
-                    got += r;
-                }
-            }
-            finally
-            {
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException();
+                if (deadline.Passed)
+                    throw new TimeoutException("The iPhone answered too slowly.");
                 if (timeout > 0)
-                    s.ReadTimeout = timeout;
+                    s.ReadTimeout = Math.Min(timeout, deadline.Left); // No read past the deadline
+                int r = s.Read(b, got, n - got);
+                if (r <= 0)
+                    throw new IOException("The connection to the iPhone closed.");
+                got += r;
             }
+            if (timeout > 0) // Only on success: after a failure the stream may be closed, and is not used again
+                s.ReadTimeout = timeout;
             return b;
         }
     }

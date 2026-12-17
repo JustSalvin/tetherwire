@@ -676,6 +676,7 @@ static class Tests
               "Fragmented echo reply");
         Check(accept(fragment(1, server, 185, 8)) == 0, "Fragment of another datagram");
         Check(accept(fragment(1, other, 185, 7)) == 0, "Fragment from another peer");
+        Check(accept(fragment(1, server, 1, 7)) == 0, "Fragment overlapping the first one's header");
 
         // A UDP reply from another peer on an active local port.
         var request = Ip4(17, local, server, 0, 28);

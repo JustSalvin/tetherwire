@@ -22,7 +22,8 @@ namespace Tetherwire
         bool modeTried, fresh; // fresh: Disable asked to restore USB settings and forget the connection state
         string replug, replugStatus; // The interface that needs a reconnection, after a trust request failed
         int errors; // Failures in a row, for the retry delay
-        long missingSince; // When the iPhone was first seen without its network interface or its driver
+        long missingSince; // Since when Windows is expected to add what awaited names
+        string awaited; // "" for the network interface, or the interface whose driver is awaited
         int revision;
         long onlineSince;
         public bool Enabled { get { return enabled; } }
@@ -149,11 +150,14 @@ namespace Tetherwire
         }
 
         // Windows adds the iPhone's interfaces and their drivers one by one, each with a device notification. True
-        // once the one awaited has had a few seconds.
-        bool Settled()
+        // once what is awaited (see awaited) has had a few seconds; waiting for something else starts afresh.
+        bool Settled(string what)
         {
-            if (missingSince == 0)
+            if (missingSince == 0 || awaited != what)
+            {
                 missingSince = Stopwatch.GetTimestamp();
+                awaited = what;
+            }
             return Stopwatch.GetTimestamp() - missingSince >= 4 * Stopwatch.Frequency;
         }
 
@@ -176,7 +180,8 @@ namespace Tetherwire
         public const string Waiting = "Waiting for iPhone", Connected = "Connected", Retrying = "Retrying in ",
                             TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
                             TurnOnHotspot = "Turn on Personal Hotspot", DriverRequired = "Driver required";
-        internal const string Declined = "Trust request declined", NoAnswer = "No answer to the trust request";
+        internal const string Declined = "Trust request declined", NoAnswer = "No answer to the trust request",
+                              Reconnect = "Reconnect your iPhone";
         const string Enabling = "Enabling USB tethering", Connecting = "Connecting to iPhone",
                      Unavailable = "iPhone connected, hotspot unavailable",
                      UnavailableDetail = "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.";
@@ -235,8 +240,8 @@ namespace Tetherwire
                     rev = revision;
                     on = enabled;
                     active = on && !sleeping;
-                    reset = fresh; // Disable, even if Enable followed before this
-                    if (fresh)
+                    reset = fresh && (active || !on); // Disable, even if Enable followed; not consumed while asleep
+                    if (reset)
                     {
                         fresh = false;
                         Forget();
@@ -274,7 +279,7 @@ namespace Tetherwire
                     continue;
                 }
                 if (reset)
-                    RestoreUsb();
+                    RestoreUsb(); // Its note is for the Disabled state; the log has the failure
                 int delay = 2;
                 bool backoff = false; // After an error
                 Target t = null;
@@ -298,7 +303,7 @@ namespace Tetherwire
                             // missed.
                             delay = 30;
                         }
-                        else if (!Settled())
+                        else if (!Settled(""))
                         {
                             // Before changing USB settings or telling the user to reconnect.
                             Show(Connecting, "Waiting for its USB network interface.");
@@ -329,10 +334,11 @@ namespace Tetherwire
                             case UsbMode.Result.Applied:
                                 Show(Enabling,
                                      "The USB connection is restarting. Wait a few seconds.");
+                                missingSince = 0; // The interfaces after the restart get their own wait
                                 delay = 4;
                                 break;
                             case UsbMode.Result.Replug:
-                                Show("Reconnect your iPhone",
+                                Show(Reconnect,
                                      "USB networking is ready. Unplug the cable and reconnect it.");
                                 break;
                             case UsbMode.Result.NoNetworkMode:
@@ -351,7 +357,7 @@ namespace Tetherwire
                         else
                             delay = 30;
                     }
-                    else if (t.Service.Length == 0 && !Settled())
+                    else if (t.Service.Length == 0 && !Settled(t.Id))
                     {
                         // Before asking to install the driver.
                         Show(Connecting, "Waiting for the driver of its USB network interface.");
@@ -393,6 +399,7 @@ namespace Tetherwire
                     else
                     {
                         missingDriver = null;
+                        driverRequested = null; // Windows may have bound the driver itself
                         if (replug == t.Id)
                         {
                             Show(replugStatus, Replug);
@@ -439,7 +446,7 @@ namespace Tetherwire
                         }
                     }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) // Disable, sleep or Exit: the next iteration shows why
                 {
                 }
                 catch (Exception e)
@@ -451,6 +458,7 @@ namespace Tetherwire
                     // Outside the lock, which the UI thread takes: Windows can be slow to answer.
                     bool gone = t != null && !Devices.IsPresent(t.Id);
                     long online = current == null ? 0 : Stopwatch.GetTimestamp() - Volatile.Read(ref onlineSince);
+                    string line = null; // Written after the lock, which the interface thread takes
                     lock (sync)
                     {
                         if (!quit && rev == revision)
@@ -460,7 +468,7 @@ namespace Tetherwire
                                 errors = 0;
                                 delay = 1;
                                 Show(Waiting, "");
-                                Log.Write("iPhone disconnected");
+                                line = "iPhone disconnected";
                             }
                             else if (online > 10 * Stopwatch.Frequency)
                             {
@@ -472,7 +480,7 @@ namespace Tetherwire
                                 delay = errors == 0 ? 1 : Math.Min(30, 2 << Math.Min(4, errors));
                                 errors++;
                                 Show("Connection lost", Log.Describe(e));
-                                Log.Write("Connection lost: " + Log.Describe(e));
+                                line = "Connection lost: " + Log.Describe(e);
                             }
                             else if (e is ReconnectRequired)
                             {
@@ -484,7 +492,7 @@ namespace Tetherwire
                                 // The user is probably about to turn the hotspot on: retry often for a minute,
                                 // then as rarely as after other errors, in case the iPhone is only charging.
                                 if (errors++ == 0)
-                                    Log.Write(e.Message);
+                                    line = e.Message;
                                 delay = errors <= 12 ? 5 : 30;
                                 Show(TurnOnHotspot, "On the iPhone, open Settings > Personal Hotspot and turn " +
                                                     "on Allow Others to Join.");
@@ -493,10 +501,12 @@ namespace Tetherwire
                             {
                                 delay = Math.Min(30, 2 << Math.Min(4, errors++));
                                 Show(Retrying + delay + " s", Log.Describe(e));
-                                Log.Write("Error: " + Log.Describe(e));
+                                line = "Error: " + Log.Describe(e);
                             }
                         }
                     }
+                    if (line != null)
+                        Log.Write(line);
                 }
                 finally
                 {

@@ -154,7 +154,7 @@ namespace Tetherwire
             {
                 usb.Dispose();
                 if (e is Win32Exception) // Not a missing interface: the caller does not skip pairing for this
-                    throw new IOException("Pairing interface: " + e.Message, e);
+                    throw new IOException("Pairing interface: " + Log.Describe(e), e);
                 throw;
             }
         }
@@ -548,7 +548,10 @@ namespace Tetherwire
                 err = GetExtendedTcpTable(table, ref size, false, 2, 5, 0); // AF_INET, TCP_TABLE_OWNER_PID_ALL
             }
             if (err != 0)
+            {
+                Log.Error("Reading the TCP connection table", (int)err);
                 return false;
+            }
             int rows = BitConverter.ToInt32(table, 0);
             for (int i = 0; i < rows && 4 + 24 * (i + 1) <= table.Length; i++)
             {
@@ -566,13 +569,19 @@ namespace Tetherwire
         {
             IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
             if (h == IntPtr.Zero)
+            {
+                Log.Error("Opening the process on port " + Port, Marshal.GetLastWin32Error());
                 return false;
+            }
             try
             {
                 var name = new StringBuilder(1024);
                 int length = name.Capacity;
                 if (!QueryFullProcessImageNameW(h, 0, name, ref length))
+                {
+                    Log.Error("Reading the path of the process on port " + Port, Marshal.GetLastWin32Error());
                     return false;
+                }
                 string path = name.ToString(0, length);
                 foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles,
                                                Environment.SpecialFolder.ProgramFilesX86 })

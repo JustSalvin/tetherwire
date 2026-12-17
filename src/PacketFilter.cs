@@ -138,8 +138,8 @@ namespace Tetherwire
                 if (proto == 6 && !error)
                 {
                     int f = b[tp + 13];
-                    if ((f & 4) != 0)
-                        mark = Reset;
+                    if ((f & 4) != 0) // Windows ignores a reset out of its window: only its own ends the flow
+                        mark = input ? Keep : Reset;
                     else if ((f & 1) != 0)
                         mark = input ? FinIn : FinOut;
                     else if (!input && (f & 18) == 2)
@@ -191,8 +191,9 @@ namespace Tetherwire
             if ((frag & 0x1fff) != 0)
             {
                 // Later fragments have no ports: on input, accept those of a datagram whose first fragment passed.
-                // One that arrives before its first fragment is lost.
-                if (!Public(b, peerAt))
+                // One that arrives before its first fragment is lost; one inside the first 64 bytes could
+                // overwrite the header that passed.
+                if (!Public(b, peerAt) || input && (frag & 0x1fff) < 8)
                     return 0;
                 if (!input)
                     return len;

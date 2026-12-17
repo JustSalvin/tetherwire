@@ -45,6 +45,9 @@ namespace Tetherwire
             }
         }
 
+        // Signalled while stopped; lives as long as the app, like the event.
+        public static readonly IntPtr Handle = stopped.WaitHandle.SafeWaitHandle.DangerousGetHandle();
+
         public static bool WaitForStop(int milliseconds)
         {
             return stopped.Wait(milliseconds);
@@ -186,7 +189,7 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                Interlocked.CompareExchange(ref failure, SessionStop.Stop ? new OperationCanceledException() : e, null);
+                Fail(e);
             }
             finally
             {
@@ -209,10 +212,15 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                // Writes cancelled by a stop fail too: they are not the cause.
-                Interlocked.CompareExchange(ref failure, SessionStop.Stop ? new OperationCanceledException() : e, null);
-                SessionStop.Stop = true;
+                Fail(e);
             }
+        }
+
+        // The first failure ends the session. Transfers cancelled by a stop fail too: they are not the cause.
+        void Fail(Exception e)
+        {
+            Interlocked.CompareExchange(ref failure, SessionStop.Stop ? new OperationCanceledException() : e, null);
+            SessionStop.Stop = true;
         }
 
         // Forward packets from Wintun to the phone.
@@ -231,9 +239,8 @@ namespace Tetherwire
                 int size = tun.Take(tmp, flush);
                 if (size < 0)
                     continue;
-                if (size == 0)
+                if (size == 0) // Take flushed the batch before waiting
                 {
-                    pending.Flush();
                     lock (writer)
                         queue.Flush();
                     continue;
@@ -314,7 +321,8 @@ namespace Tetherwire
             using (var block6 = Routes.Default.Optional(tun, lifetime))
             {
                 bool refresh6 = block6 != null;
-                online(this);
+                if (!SessionStop.Stop) // Not "Connected" for a session already ending
+                    online(this);
                 Action<byte[]> dhcp = packet => Send(packet, packet.Length);
                 long refresh = Now + 45, check = Now + 4, lastSeen = Now, seen = Volatile.Read(ref progress);
                 Action<int> renewAddress = tun.RenewAddress;

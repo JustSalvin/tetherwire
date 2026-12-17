@@ -167,7 +167,7 @@ namespace Tetherwire
             return -1;
         }
 
-        // Restart the device using a property change. Logs why it failed.
+        // Restart the device using a property change. Logs why it failed or was deferred.
         static bool Restart(string id)
         {
             IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
@@ -191,7 +191,7 @@ namespace Tetherwire
                             (BitConverter.ToInt32(install, 4) & 0x180) == 0) // DI_NEEDRESTART, DI_NEEDREBOOT
                             return true;
                         Log.Write("Restarting " + Devices.Kind(id) + ": Windows applies the change at the next " +
-                                  "connection");
+                                  ((BitConverter.ToInt32(install, 4) & 0x100) != 0 ? "restart" : "connection"));
                         return false;
                     }
                     err = Marshal.GetLastWin32Error(); // Before the cleanup changes it
@@ -276,9 +276,10 @@ namespace Tetherwire
                     throw new OperationCanceledException();
                 if (!SuspendFilters(id, "UpperFilters", SavedUpperFilters, AppleUpper))
                     return false;
+                // Until restarted, the interface still runs Apple's filters, and the next attempt finds them
+                // already removed: wait for the reconnection.
                 if (!Restart(id))
-                    throw new IOException("Disconnect and reconnect your iPhone to finish preparing its pairing " +
-                                          "interface.");
+                    throw new ReconnectRequired(DeviceMonitor.Reconnect);
                 Log.Write("Restarted pairing interface");
                 return true;
             }
@@ -350,6 +351,20 @@ namespace Tetherwire
                     result.Insert(at++, filter);
             }
             return result.ToArray();
+        }
+
+        // The last restore, at Exit, sign-out or a crash: no USB change starts afterwards, even if the worker
+        // is still running. Restored settings take effect on the next cable connection.
+        internal static void Close()
+        {
+            try
+            {
+                Reset(true);
+            }
+            catch (Exception e)
+            {
+                Log.Write("Could not restore Apple settings: " + Log.Describe(e));
+            }
         }
 
         // Restore each saved setting on its own: a failure keeps that backup for the next attempt and does not
@@ -436,8 +451,11 @@ namespace Tetherwire
                                                                           f))
                         return service != null;
                 });
-                dev.SetValue(list, Merge(original, dev.GetValue(list) as string[] ?? new string[0], installed),
-                             RegistryValueKind.MultiString);
+                string[] merged = Merge(original, dev.GetValue(list) as string[] ?? new string[0], installed);
+                if (merged.Length > 0)
+                    dev.SetValue(list, merged, RegistryValueKind.MultiString);
+                else
+                    dev.DeleteValue(list, false); // As before the suspension, when the list was absent
                 parameters.DeleteValue(saved);
                 return 1;
             };

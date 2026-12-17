@@ -46,8 +46,10 @@ namespace Tetherwire
                     {
                         try
                         {
-                            File.Delete(Path + ".old");
-                            File.Move(Path, Path + ".old");
+                            if (File.Exists(Path + ".old"))
+                                File.Replace(Path, Path + ".old", null); // Keeps both if it fails
+                            else
+                                File.Move(Path, Path + ".old");
                         }
                         catch (Exception) // Another program has a file open: keep appending meanwhile
                         {

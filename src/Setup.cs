@@ -73,7 +73,24 @@ namespace Tetherwire
                         return;
                 }
             }
-            File.WriteAllBytes(path, data);
+            // Whole or not at all: the sign-in task must not start a truncated copy after a power loss.
+            string tmp = path + ".tmp";
+            try
+            {
+                using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    f.Write(data, 0, data.Length);
+                    f.Flush(true);
+                }
+                if (File.Exists(path))
+                    File.Replace(tmp, path, null);
+                else
+                    File.Move(tmp, path);
+            }
+            finally
+            {
+                File.Delete(tmp);
+            }
         }
 
         // Pairing records and logs live in %ProgramFiles%\Tetherwire with the native components. Only
@@ -187,8 +204,19 @@ namespace Tetherwire
                 expectedHash = Sha256(embedded);
             var report = new StringBuilder();
             bool removed = true, reboot = false; // removed: the certificates are no longer needed
-            foreach (string path in Directory.GetFiles(
-                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "oem*.inf"))
+            string[] published;
+            try
+            {
+                published = Directory.GetFiles(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "oem*.inf");
+            }
+            catch (Exception e) // Still restore the USB settings below
+            {
+                published = new string[0];
+                removed = false;
+                report.AppendLine("Could not list the installed drivers: " + Log.Describe(e));
+            }
+            foreach (string path in published)
             {
                 try
                 {
@@ -225,7 +253,7 @@ namespace Tetherwire
                     report.AppendLine("Driver " + inf + ": " + Log.Describe(e));
                 }
             }
-            if (infs.Count == 0)
+            if (infs.Count == 0 && removed)
                 report.AppendLine("No " + App.Title + " driver found.");
             if (reboot)
                 report.AppendLine("Restart Windows to finish removing the driver.");
@@ -250,7 +278,7 @@ namespace Tetherwire
                 if (p.ExitCode != 0 && p.ExitCode != 3010)
                     removed = false;
                 reboot |= p.ExitCode == 3010;
-                Log.Write("pnputil " + inf + " -> " + p.ExitCode + " | " + read.Result.Replace(Environment.NewLine, " "));
+                Log.Write("pnputil " + inf + " -> " + p.ExitCode + " | " + (read.Wait(5000) ? read.Result : "").Replace(Environment.NewLine, " "));
                 report.AppendLine(p.ExitCode == 0 || p.ExitCode == 3010
                                       ? "Driver " + inf + " removed."
                                       : "Driver " + inf + ". PnPUtil returned code " + p.ExitCode + ".");

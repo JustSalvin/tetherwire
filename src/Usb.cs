@@ -210,7 +210,10 @@ namespace Tetherwire
             {
                 restoreWritePolicy = true; // Off at the end even if it was on: libusbK's default
                 if (current != 0)
+                {
+                    Log.Write("Parallel USB writes already enabled");
                     return;
+                }
                 uint enabled = 1;
                 if (UsbK_SetPipePolicy(h, output, RawIo, 1, ref enabled))
                 {
@@ -325,7 +328,8 @@ namespace Tetherwire
             }
         }
 
-        // Cancel queued requests as well as the current transfer to avoid waiting for every timeout.
+        // Cancel queued requests as well as the current transfer to avoid waiting for every timeout. CancelIoEx
+        // cancels the I/O of both directions: for a stop only.
         public void Abort(bool read)
         {
             if (!UsbK_AbortPipe(h, read ? input : output))
