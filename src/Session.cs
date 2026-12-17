@@ -70,8 +70,7 @@ namespace IPhoneUsb
                 using (var tun = new Tunnel())
                 {
                     stage("Preparing network adapter");
-                    tun.Open(lease, Renewal.Duration(lease.Seconds) - 10);
-                    Routes.Configure(tun);
+                    tun.Open(lease, Renewal.Duration(lease.Seconds) - 10, Routes.Configure);
                     Routes.SetDns(tun);
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();

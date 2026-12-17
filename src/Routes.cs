@@ -57,6 +57,8 @@ namespace IPhoneUsb
             public byte Forward;
             [FieldOffset(44)]
             public byte Automatic;
+            [FieldOffset(56)]
+            public uint DadTransmits;
             [FieldOffset(144)]
             public uint Site;
             [FieldOffset(148)]
@@ -124,9 +126,12 @@ namespace IPhoneUsb
             r.Metric = 1;
             r.Site = 0;
             r.Mtu = 1500;
+            // The iPhone assigns the only address on this point-to-point link, so duplicate address
+            // detection only delays the address by seconds.
+            r.DadTransmits = 0;
             Check(SetIpInterfaceEntry(ref r), "Configuring iPhone USB adapter");
             r = Get(tun.Index);
-            if (r.Luid != tun.Luid || r.Mtu != 1500 || r.Metric != 1 || r.Automatic != 0)
+            if (r.Luid != tun.Luid || r.Mtu != 1500 || r.Metric != 1 || r.Automatic != 0 || r.DadTransmits != 0)
                 throw new IOException("Windows did not apply the requested metric or MTU.");
         }
 

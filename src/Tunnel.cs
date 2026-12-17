@@ -81,7 +81,7 @@ namespace IPhoneUsb
         Row row;
         bool assigned;
         public uint Index { get; private set; }
-        public ulong Luid { get { return assigned ? row.Luid : 0; } }
+        public ulong Luid { get { return Index != 0 ? row.Luid : 0; } }
 
         public static void CheckLayout()
         {
@@ -167,7 +167,8 @@ namespace IPhoneUsb
             return Handle(CreateRandom("iPhone USB", "iPhoneUSB", IntPtr.Zero), "Creating network adapter");
         }
 
-        public void Open(Lease lease, int limit)
+        // configure runs once the adapter exists, before it gets the leased address.
+        public void Open(Lease lease, int limit, Action<Tunnel> configure)
         {
             CheckNetwork();
             if (SessionStop.Stop)
@@ -182,6 +183,7 @@ namespace IPhoneUsb
             uint idx;
             Check(ConvertInterfaceLuidToIndex(ref row.Luid, out idx), "Interface index");
             Index = idx;
+            configure(this);
             row.Family = 2;
             row.Ip = BitConverter.ToUInt32(lease.Ip, 0);
             row.Prefix = 28;
