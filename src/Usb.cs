@@ -117,6 +117,7 @@ namespace IPhoneUsb
     interface IAsyncPipe
     {
         void Submit(Transfer s, bool input);
+        bool Wait(Transfer s, int milliseconds);
         int Finish(Transfer s, out int size, bool wait);
         void Abort(bool input);
     }
@@ -246,6 +247,13 @@ namespace IPhoneUsb
             Check(UsbK_SetPipePolicy(h, pipe, 3, 4, ref ms), "Setting timeout");
         }
 
+        // Synchronous reads during DHCP need the pipe timeout. Queued reads must not have one: it cancels a
+        // read that is receiving an NCM block, and the rest of the block then arrives as a broken one.
+        public void DisableReadTimeout()
+        {
+            Timeout(input, 0);
+        }
+
         // Parallel writes prevent the USB transmit queue from limiting the rate of TCP acknowledgements.
         public void EnableParallelWrites()
         {
@@ -347,6 +355,11 @@ namespace IPhoneUsb
             }
         }
 
+        public bool Wait(Transfer s, int milliseconds)
+        {
+            return s.Wait(milliseconds);
+        }
+
         public int Finish(Transfer s, out int size, bool wait)
         {
             uint n;
@@ -422,6 +435,12 @@ namespace IPhoneUsb
                 Dispose();
                 throw;
             }
+        }
+
+        // The OVERLAPPED event is set when the transfer completes.
+        public bool Wait(int milliseconds)
+        {
+            return signal.WaitOne(milliseconds);
         }
 
         public void Prepare(int n)
@@ -538,11 +557,15 @@ namespace IPhoneUsb
                 End(slots[first]);
         }
 
-        public void Receive(Action<byte[], int> consume)
+        // Wait up to waitMs for the oldest read, so the caller can check for stop. A read still pending
+        // stays queued.
+        public void Receive(Action<byte[], int> consume, int waitMs)
         {
             if (!input || closed || count != Depth)
                 throw new InvalidOperationException();
             Transfer s = slots[first];
+            if (!pipe.Wait(s, waitMs))
+                return;
             int n = End(s);
             // Submit the spare buffer before processing the completed block.
             slots[(first + count) % Depth] = spare;
@@ -559,10 +582,17 @@ namespace IPhoneUsb
             closed = true;
             if (count > 0)
                 pipe.Abort(input);
-            // Drain all pending operations before releasing pinned memory.
+            // Drain all pending operations before releasing pinned memory. Reads have no driver timeout:
+            // if one survives the cancel, leave every buffer pinned to the driver, which completes the
+            // requests when the device handle closes.
             while (count > 0)
             {
                 Transfer s = slots[first];
+                if (!pipe.Wait(s, 5000))
+                {
+                    Log.Write("USB transfers did not stop; leaving " + count + " buffers to the driver");
+                    return;
+                }
                 int ignored;
                 pipe.Finish(s, out ignored, true);
                 s.Active = false;

@@ -460,16 +460,43 @@ static class Tests
     sealed class FakePipe : IAsyncPipe
     {
         public readonly List<int> Lengths = new List<int>();
+        public bool Complete = true;
+        public int Aborts;
         public void Submit(Transfer s, bool input)
         {
             Lengths.Add(s.Count);
+        }
+        public bool Wait(Transfer s, int milliseconds)
+        {
+            return Complete;
         }
         public int Finish(Transfer s, out int size, bool wait)
         {
             size = s.Count;
             return 0;
         }
-        public void Abort(bool input) {}
+        public void Abort(bool input)
+        {
+            Aborts++;
+        }
+    }
+
+    // A read still pending when the wait ends stays queued: no cancel, no resubmission, nothing consumed.
+    static void PendingReads()
+    {
+        var pipe = new FakePipe();
+        int consumed = 0;
+        using (var rx = new Transfers(pipe, true, 4, 0))
+        {
+            Check(pipe.Lengths.Count == 4, "Reads queued at start");
+            pipe.Complete = false;
+            rx.Receive((b, n) => consumed++, 0);
+            Check(consumed == 0 && pipe.Lengths.Count == 4 && pipe.Aborts == 0, "Pending read left queued");
+            pipe.Complete = true;
+            rx.Receive((b, n) => consumed += n, 0);
+            Check(consumed == Ncm.Limit && pipe.Lengths.Count == 5, "Completed read consumed and replaced");
+        }
+        Check(pipe.Aborts == 1, "Reads cancelled only at close");
     }
 
     static void ZeroLengthPackets()
@@ -565,6 +592,7 @@ static class Tests
         ZeroLengthPackets();
         IndependentRestore();
         FilterClockRace();
+        PendingReads();
         AppleServiceMessages();
         Frames();
         Filtering();

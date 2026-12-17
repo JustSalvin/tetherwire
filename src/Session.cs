@@ -75,6 +75,7 @@ namespace IPhoneUsb
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();
                     usb.EnableParallelWrites();
+                    usb.DisableReadTimeout();
                     using (var tx = new Transfers(usb, false, 32, usb.OutputPacketSize))
                     using (var rx = new Transfers(usb, true, 16, 0))
                     {
@@ -107,7 +108,7 @@ namespace IPhoneUsb
                 Action<byte[], int> process = Incoming;
                 while (!SessionStop.Stop)
                 {
-                    reader.Receive(process); // 650 ms receive timeout
+                    reader.Receive(process, 650);
                     Volatile.Write(ref progress, Now);
                 }
             }
