@@ -58,10 +58,12 @@ namespace Tetherwire
             renewal = new Renewal(a);
         }
 
+        internal const string Requesting = "Requesting an address";
+
         public static void Run(Target t, Action<string> stage, Action<Session> online)
         {
             Tunnel.CheckNetwork();
-            stage("Requesting an address");
+            stage(Requesting);
             using (var usb = new Usb(t))
             {
                 var lease = Dhcp.Acquire(usb);
@@ -71,9 +73,9 @@ namespace Tetherwire
                 {
                     stage("Preparing network adapter");
                     tun.Open(lease, Routes.Configure);
-                    Routes.SetDns(tun);
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();
+                    Routes.SetDns(tun);
                     usb.EnableParallelWrites();
                     usb.DisableReadTimeout();
                     using (var tx = new Transfers(usb, false, 32, usb.OutputPacketSize))

@@ -10,8 +10,16 @@ namespace Tetherwire
     static class Devices
     {
         internal const string EnumKey = @"SYSTEM\CurrentControlSet\Enum\";
-        // The iPhone's composite USB device, parent of its interfaces.
-        internal const string PhonePrefix = @"USB\VID_05AC&PID_12A8\";
+        // The iPhone's composite USB device, parent of its interfaces, and its pairing interface.
+        internal const string PhoneId = @"USB\VID_05AC&PID_12A8", PhonePrefix = PhoneId + @"\",
+                              PairingId = PhoneId + "&MI_01";
+
+        // A device ID without its instance part, which for the iPhone is its serial number: for the log.
+        internal static string Kind(string id)
+        {
+            int end = id.LastIndexOf('\\');
+            return end < 0 ? id : id.Substring(0, end);
+        }
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
         static extern int CM_Get_Device_ID_List_SizeW(out int count, string filter, uint flags);
@@ -84,71 +92,26 @@ namespace Tetherwire
             return Split(list);
         }
 
-        // Paths of the interfaces under the GUIDs the device's driver registered (WinUSB and libusbK).
-        internal static List<string> Interfaces(string id)
+        // The interface classes the device's driver registered (WinUSB and libusbK).
+        internal static List<Guid> Classes(string id)
         {
-            var paths = new List<string>();
+            var classes = new List<Guid>();
             using (var key = Registry.LocalMachine.OpenSubKey(EnumKey + id + @"\Device Parameters"))
             {
                 if (key == null)
-                    return paths;
+                    return classes;
                 foreach (string prop in new[] { "DeviceInterfaceGUIDs", "DeviceInterfaceGUID" })
                 {
                     object x = key.GetValue(prop);
                     foreach (string s in x as string[] ?? new[] { x as string })
                     {
                         Guid g;
-                        if (Guid.TryParse(s, out g))
-                            foreach (string path in Interfaces(g, id))
-                                if (!paths.Exists(p => String.Equals(p, path, StringComparison.OrdinalIgnoreCase)))
-                                    paths.Add(path);
+                        if (Guid.TryParse(s, out g) && !classes.Contains(g))
+                            classes.Add(g);
                     }
                 }
             }
-            return paths;
-        }
-
-        static bool Same(string a, string b)
-        {
-            return String.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-        }
-
-        // If the device's filter list includes remove[0], save the list in Device Parameters under saved and
-        // take out every filter in remove. UsbMode.Reset restores the saved list. False if nothing changed.
-        internal static bool SuspendFilters(string id, string list, string saved, params string[] remove)
-        {
-            lock (UsbMode.Gate)
-            {
-                UsbMode.CheckOpen();
-                using (var dev = Registry.LocalMachine.OpenSubKey(EnumKey + id, true))
-                {
-                    if (dev == null)
-                        return false;
-                    var filters = dev.GetValue(list) as string[];
-                    if (filters == null || !Array.Exists(filters, f => Same(f, remove[0])))
-                        return false;
-                    var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
-                    using (var p = dev.CreateSubKey("Device Parameters"))
-                    {
-                        p.SetValue(saved, filters, RegistryValueKind.MultiString);
-                        try
-                        {
-                            if (rest.Length == 0)
-                                dev.DeleteValue(list);
-                            else
-                                dev.SetValue(list, rest, RegistryValueKind.MultiString);
-                        }
-                        catch
-                        {
-                            // The filters are unchanged: a backup left behind would mark them as suspended.
-                            p.DeleteValue(saved, false);
-                            throw;
-                        }
-                    }
-                    Log.Write("Suspended filter " + remove[0] + " on " + id.Substring(0, id.LastIndexOf('\\')));
-                    return true;
-                }
-            }
+            return classes;
         }
     }
 }

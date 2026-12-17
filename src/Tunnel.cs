@@ -19,8 +19,6 @@ namespace Tetherwire
         [DllImport(Dll, EntryPoint = "WintunCreateAdapter", CharSet = CharSet.Unicode, ExactSpelling = true,
                    SetLastError = true)]
         static extern IntPtr CreateRandom(string name, string kind, IntPtr guid);
-        [DllImport(Dll, CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-        static extern IntPtr WintunOpenAdapter(string name);
         [DllImport(Dll)]
         static extern void WintunCloseAdapter(IntPtr a);
         [DllImport(Dll)]
@@ -130,9 +128,11 @@ namespace Tetherwire
             for (int attempt = 0; attempt < 3 && !SessionStop.Stop; attempt++)
             {
                 // Up to 20 s for pending installations, in short waits so that Disable and Exit are not delayed.
-                for (int i = 0; i < 40 && CMP_WaitNoPendingInstallEvents(500) != 0; i++)
-                    if (SessionStop.Stop)
-                        throw new OperationCanceledException();
+                for (int i = 0; i < 40 && CMP_WaitNoPendingInstallEvents(500) != 0 && !SessionStop.Stop; i++)
+                {
+                }
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException();
                 Guid id = Identity;
                 IntPtr a = CreateWithGuid(App.Title, App.Title, ref id);
                 if (a != IntPtr.Zero)
@@ -143,12 +143,6 @@ namespace Tetherwire
                 }
                 err = Marshal.GetLastWin32Error();
                 Log.Error("Creating network adapter, attempt " + (attempt + 1), err);
-                a = WintunOpenAdapter(App.Title);
-                if (a != IntPtr.Zero)
-                {
-                    Log.Write("Reusing existing adapter.");
-                    return a;
-                }
                 if (SessionStop.WaitForStop(2000))
                     throw new OperationCanceledException();
             }
@@ -186,9 +180,8 @@ namespace Tetherwire
             row.Valid = row.Preferred = (uint)left;
             Routes.Check(CreateUnicastIpAddressEntry(ref row), "Assigning IPv4 address");
             assigned = true;
-            for (int i = 0; i < 40 && !SessionStop.Stop; i++)
+            for (int i = 0; i < 40 && !SessionStop.WaitForStop(125); i++)
             {
-                Thread.Sleep(125);
                 Row r = row;
                 uint best;
                 if (GetUnicastIpAddressEntry(ref r) == 0 && r.Dad == 4 &&
@@ -264,7 +257,7 @@ namespace Tetherwire
             {
                 uint err = DeleteUnicastIpAddressEntry(ref row);
                 assigned = false;
-                if (err != 0)
+                if (err != 0 && err != 1168 && err != 2) // Not found: the lifetime ended with the lease
                     Log.Error("Removing IPv4 address", (int)err);
             }
             if (session != IntPtr.Zero)

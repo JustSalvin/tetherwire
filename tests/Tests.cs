@@ -96,7 +96,7 @@ static class Tests
         Check(sent.Count == 3, "Empty batch");
     }
 
-    static void Put16(byte[] b, int offset, int value)
+    static void PutLE16(byte[] b, int offset, int value)
     {
         b[offset] = (byte)value;
         b[offset + 1] = (byte)(value >> 8);
@@ -108,19 +108,19 @@ static class Tests
         var block = new byte[108 + 3 * 1514];
         System.Text.Encoding.ASCII.GetBytes("NCMH").CopyTo(block, 0);
         System.Text.Encoding.ASCII.GetBytes("NCM0").CopyTo(block, 12);
-        Put16(block, 4, 12);
-        Put16(block, 8, block.Length);
-        Put16(block, 10, 12);
-        Put16(block, 16, 24);
-        Put16(block, 20, 1622);
-        Put16(block, 24, 108);
-        Put16(block, 28, 3136);
+        PutLE16(block, 4, 12);
+        PutLE16(block, 8, block.Length);
+        PutLE16(block, 10, 12);
+        PutLE16(block, 16, 24);
+        PutLE16(block, 20, 1622);
+        PutLE16(block, 24, 108);
+        PutLE16(block, 28, 3136);
         for (int i = 0; i < 3; i++)
-            Put16(block, 22 + 4 * i, 1514);
+            PutLE16(block, 22 + 4 * i, 1514);
         Check(Ncm.Split(block, block.Length, frames).Count == 3, "Unsorted frame offsets");
         foreach (int offset in new[] { 107, 108, 1610, 1622, 3135, 3137 })
         {
-            Put16(block, 28, offset);
+            PutLE16(block, 28, offset);
             bool rejected = false;
             try { Ncm.Split(block, block.Length, frames); }
             catch (InvalidDataException) { rejected = true; }
@@ -523,7 +523,7 @@ static class Tests
         {
             return Complete;
         }
-        public int Finish(Transfer s, out int size, bool wait)
+        public int Finish(Transfer s, out int size)
         {
             size = s.Count;
             return 0;
@@ -646,6 +646,13 @@ static class Tests
             new StringBuilder().Insert(0, "</array>", n) + "</dict></plist>");
         Check(Plist.Read(nested(20)).ContainsKey("a"), "Nested property list");
         Check(Throws(() => Plist.Read(nested(60000))), "Deeply nested property list refused");
+        foreach (string inside in new[] { "key", "string" })
+        {
+            string deep = new StringBuilder().Insert(0, "<b>", 60000) + new StringBuilder().Insert(0, "</b>", 60000).ToString();
+            string doc = inside == "key" ? "<plist><dict><key>" + deep + "</key><string/></dict></plist>"
+                                         : "<plist><dict><key>a</key><string>" + deep + "</string></dict></plist>";
+            Check(Throws(() => Plist.Read(Encoding.UTF8.GetBytes(doc))), "Deep elements inside a " + inside + " refused");
+        }
     }
 
     // The data folder refuses a junction or a file in its place, before changing any permission.

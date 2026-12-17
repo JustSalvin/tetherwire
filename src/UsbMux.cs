@@ -72,12 +72,16 @@ namespace Tetherwire
                 Dispose();
                 throw new IOException("No data endpoints on the pairing interface.");
             }
-            uint on = 1;
-            WinUsb_SetPipePolicy(handle, outPipe, 1 /* SHORT_PACKET_TERMINATE */, 1, ref on);
-            uint t = 3000;
-            WinUsb_SetPipePolicy(handle, outPipe, 3 /* PIPE_TRANSFER_TIMEOUT */, 4, ref t);
-            t = 1000;
-            WinUsb_SetPipePolicy(handle, inPipe, 3, 4, ref t);
+            // Without the timeouts a silent iPhone would block the worker in a read for good.
+            uint on = 1, outTimeout = 3000, inTimeout = 1000;
+            if (!WinUsb_SetPipePolicy(handle, outPipe, 1 /* SHORT_PACKET_TERMINATE */, 1, ref on) ||
+                !WinUsb_SetPipePolicy(handle, outPipe, 3 /* PIPE_TRANSFER_TIMEOUT */, 4, ref outTimeout) ||
+                !WinUsb_SetPipePolicy(handle, inPipe, 3, 4, ref inTimeout))
+            {
+                int err = Marshal.GetLastWin32Error();
+                Dispose();
+                throw new Win32Exception(err, "Setting up the pairing interface");
+            }
         }
 
         public void Write(byte[] b)
@@ -85,6 +89,8 @@ namespace Tetherwire
             uint n;
             if (!WinUsb_WritePipe(handle, outPipe, b, (uint)b.Length, out n, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Sending to iPhone (usbmux)");
+            if (n != b.Length)
+                throw new IOException("Incomplete write to the pairing interface.");
         }
 
         // Return the byte count or -1 on timeout.
@@ -526,7 +532,7 @@ namespace Tetherwire
             {
                 int row = 4 + 24 * i; // MIB_TCPROW_OWNER_PID: state, address, port, remote address, port, PID
                 uint address = BitConverter.ToUInt32(table, row + 4);
-                int localPort = (table[row + 8] << 8) | table[row + 9];
+                int localPort = Bytes.U16(table, row + 8);
                 if (localPort == Port && (address == 0x0100007F || address == 0))
                     return FromProgramFiles(BitConverter.ToInt32(table, row + 20));
             }

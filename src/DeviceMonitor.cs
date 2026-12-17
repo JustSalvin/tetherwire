@@ -16,16 +16,17 @@ namespace Tetherwire
         readonly Action changed;
         volatile bool enabled = true, quit, driverRequested, watchDevices, sleeping;
         volatile Session current;
-        volatile string state = "Starting", detail = "";
+        volatile Tuple<string, string> status = Tuple.Create("Starting", ""); // State and detail, read together
         volatile bool needsDriver;
         bool modeTried, denied, settled;
         int revision;
         long onlineSince;
         public bool Enabled { get { return enabled; } }
 
-        public string State { get { return state; } }
+        public string State { get { return status.Item1; } }
 
-        public string Detail { get { return detail; } }
+        public string Detail { get { return status.Item2; } }
+        public Tuple<string, string> Status { get { return status; } }
 
         public Session Current { get { return current; } }
 
@@ -126,10 +127,9 @@ namespace Tetherwire
 
         void Show(string s, string d)
         {
-            if (state == s && detail == d)
+            if (status.Item1 == s && status.Item2 == d)
                 return;
-            state = s;
-            detail = d;
+            status = Tuple.Create(s, d);
             changed();
         }
 
@@ -273,7 +273,7 @@ namespace Tetherwire
                                 break;
                             }
                         }
-                        else if (state == Enabling)
+                        else if (State == Enabling)
                         {
                             Show("iPhone connected, hotspot unavailable",
                                  "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.");
@@ -321,9 +321,14 @@ namespace Tetherwire
                                 denied = true;
                                 throw;
                             }
+                            string stage = null;
                             try
                             {
-                                Session.Run(t, s => Show(s, ""),
+                                Session.Run(t, s =>
+                                            {
+                                                stage = s;
+                                                Show(s, "");
+                                            },
                                             s =>
                                             {
                                                 current = s;
@@ -333,16 +338,14 @@ namespace Tetherwire
                             }
                             catch (Exception e)
                             {
-                                if (current != null || skipped == null || e is OperationCanceledException)
+                                // A missing pairing driver explains a failure to get an address, nothing later.
+                                if (current != null || skipped == null || stage != Session.Requesting ||
+                                    e is OperationCanceledException)
                                     throw;
-                                // Report a missing pairing driver only if the network never came up.
-                                throw new IOException("This PC could not pair with the iPhone (" + skipped +
-                                                          "). " +
-                                                          ("Windows Update needs to install the Apple " +
-                                                           "driver. Keep this PC online ") +
-                                                          ("with the iPhone connected for a few minutes, " +
-                                                           "then reconnect the cable."),
-                                                      e);
+                                throw new IOException("This PC could not pair with the iPhone (" + skipped + "). " +
+                                                      "Windows Update needs to install the Apple driver. Keep this " +
+                                                      "PC online with the iPhone connected for a few minutes, then " +
+                                                      "reconnect the cable. (" + Log.Describe(e) + ")", e);
                             }
                             errors = 0;
                             delay = 1;
@@ -401,7 +404,7 @@ namespace Tetherwire
                     if (current != null)
                     {
                         current = null;
-                        if (enabled && !quit && state == Connected)
+                        if (enabled && !quit && State == Connected)
                             Show(Waiting, "");
                         else
                             changed();

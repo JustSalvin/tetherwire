@@ -221,18 +221,26 @@ namespace Tetherwire
             if (Bytes.U16(b, p + 236) != 0x6382 || Bytes.U16(b, p + 238) != 0x5363)
                 return false;
             p += 240;
+            // Well-formed options with one message type, up to END.
+            bool typed = false;
             while (p < end)
             {
                 int code = b[p++];
-                if (code == 255 || p >= end)
-                    return false;
+                if (code == 255)
+                    return typed;
                 if (code == 0)
                     continue;
+                if (p >= end)
+                    return false;
                 int len = b[p++];
                 if (len > end - p)
                     return false;
                 if (code == 53)
-                    return len == 1 && b[p] == type;
+                {
+                    if (typed || len != 1 || b[p] != type)
+                        return false;
+                    typed = true;
+                }
                 p += len;
             }
             return false;
@@ -583,14 +591,7 @@ namespace Tetherwire
                 }
                 else
                 {
-                    uint ack = unchecked((uint)(((long)(uint)((b[t + 4] << 24) | (b[t + 5] << 16) |
-                                                              (b[t + 6] << 8) | b[t + 7]) +
-                                                 data) &
-                                                0xffffffff));
-                    r[48] = (byte)(ack >> 24);
-                    r[49] = (byte)(ack >> 16);
-                    r[50] = (byte)(ack >> 8);
-                    r[51] = (byte)ack;
+                    Bytes.Put32(r, 48, unchecked(Bytes.U32(b, t + 4) + (int)data));
                     r[53] = 0x14;
                 }
                 r[52] = 0x50;

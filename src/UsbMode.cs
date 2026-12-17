@@ -68,10 +68,11 @@ namespace Tetherwire
         internal static readonly object Gate = new object();
         static bool closed;
 
-        internal static void CheckOpen()
+        // After a sign-out the user cancelled, the app keeps running without changing USB settings.
+        static void CheckOpen()
         {
             if (closed)
-                throw new OperationCanceledException();
+                throw new IOException("USB changes are off until " + App.Title + " restarts.");
         }
 
         static void Cr(int cr, string op)
@@ -185,7 +186,7 @@ namespace Tetherwire
                     SetupDiDestroyDeviceInfoList(set);
                 }
             }
-            Log.Error("Restarting " + id, err);
+            Log.Error("Restarting " + Devices.Kind(id), err);
             return false;
         }
 
@@ -195,6 +196,7 @@ namespace Tetherwire
                                        id => id.StartsWith(Devices.PhonePrefix, StringComparison.OrdinalIgnoreCase));
             if (parent == null)
                 return Result.NoPhone;
+            CheckOpen();
             string key = Devices.EnumKey + parent + @"\Device Parameters";
             int index = FindNetworkConfiguration(parent);
             if (index < 0)
@@ -202,11 +204,12 @@ namespace Tetherwire
                 Log.Write("No USB configuration includes a network interface.");
                 return Result.NoNetworkMode;
             }
-            bool changed;
+            // The restart stays under the lock: a final restore must not run between the change and the restart.
             lock (Gate)
             {
+                bool changed;
                 CheckOpen();
-                changed = Devices.SuspendFilters(parent, "LowerFilters", SavedFilters, AppleFilter);
+                changed = SuspendFilters(parent, "LowerFilters", SavedFilters, AppleFilter);
                 using (var k = Registry.LocalMachine.CreateSubKey(key))
                 {
                     object old = k.GetValue(ValueName);
@@ -226,24 +229,62 @@ namespace Tetherwire
                         changed = true;
                     }
                 }
+                if (!changed)
+                {
+                    Log.Write("Configuration at index " + index + " already selected.");
+                    return Result.AlreadySet;
+                }
+                Log.Write("Selected USB configuration at index " + index);
+                if (Restart(parent))
+                {
+                    Log.Write("Restarted iPhone USB device");
+                    return Result.Applied;
+                }
+                return Result.Replug;
             }
-            if (!changed)
-            {
-                Log.Write("Configuration at index " + index + " already selected.");
-                return Result.AlreadySet;
-            }
-            Log.Write("Selected USB configuration at index " + index);
-            if (Restart(parent))
-            {
-                Log.Write("Restarted iPhone USB device");
-                return Result.Applied;
-            }
-            return Result.Replug;
         }
 
         static bool Same(string a, string b)
         {
             return String.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // If the device's filter list includes remove[0], save the list in Device Parameters under saved and
+        // take out every filter in remove. Reset restores the saved list. False if nothing changed.
+        internal static bool SuspendFilters(string id, string list, string saved, params string[] remove)
+        {
+            lock (Gate)
+            {
+                using (var dev = Registry.LocalMachine.OpenSubKey(Devices.EnumKey + id, true))
+                {
+                    if (dev == null)
+                        return false;
+                    var filters = dev.GetValue(list) as string[];
+                    if (filters == null || !Array.Exists(filters, f => Same(f, remove[0])))
+                        return false;
+                    CheckOpen();
+                    var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
+                    using (var p = dev.CreateSubKey("Device Parameters"))
+                    {
+                        p.SetValue(saved, filters, RegistryValueKind.MultiString);
+                        try
+                        {
+                            if (rest.Length == 0)
+                                dev.DeleteValue(list);
+                            else
+                                dev.SetValue(list, rest, RegistryValueKind.MultiString);
+                        }
+                        catch
+                        {
+                            // The filters are unchanged: a backup left behind would mark them as suspended.
+                            p.DeleteValue(saved, false);
+                            throw;
+                        }
+                    }
+                    Log.Write("Suspended filter " + remove[0] + " on " + Devices.Kind(id));
+                    return true;
+                }
+            }
         }
 
         // Restore only saved settings and retain filters added by other drivers.
@@ -267,11 +308,12 @@ namespace Tetherwire
                 if (final)
                     closed = true;
                 var failures = new List<Exception>();
-                const string device = @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8";
+                const string device = Devices.EnumKey + Devices.PhoneId;
                 RegistryKey hive = Registry.LocalMachine;
                 int n = Restore(hive, device, RestoreConfiguration, failures) +
-                        Restore(hive, device, RestoreParentFilters, failures) +
-                        Restore(hive, Pairing.InterfaceKey, Pairing.RestoreFilters, failures);
+                        Restore(hive, device, Saved("LowerFilters", SavedFilters), failures) +
+                        Restore(hive, Devices.EnumKey + Devices.PairingId, Saved("UpperFilters", Pairing.SavedFilters),
+                                failures);
                 if (failures.Count > 0)
                     throw new IOException("Could not restore " + failures.Count + " iPhone USB settings: " +
                                           failures[0].Message, failures[0]);
@@ -326,14 +368,18 @@ namespace Tetherwire
             return 1;
         }
 
-        static int RestoreParentFilters(RegistryKey dev, RegistryKey parameters)
+        // Restore a filter list that SuspendFilters saved under saved.
+        static Func<RegistryKey, RegistryKey, int> Saved(string list, string saved)
         {
-            var saved = parameters.GetValue(SavedFilters) as string[];
-            if (saved == null)
-                return 0;
-            RestoreFilters(dev, "LowerFilters", saved);
-            parameters.DeleteValue(SavedFilters);
-            return 1;
+            return (dev, parameters) =>
+            {
+                var original = parameters.GetValue(saved) as string[];
+                if (original == null)
+                    return 0;
+                RestoreFilters(dev, list, original);
+                parameters.DeleteValue(saved);
+                return 1;
+            };
         }
     }
 }

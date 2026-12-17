@@ -23,7 +23,7 @@ namespace Tetherwire
         {
             try
             {
-                if (!File.Exists(path))
+                if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                     return false;
                 var owner = File.GetAccessControl(path, AccessControlSections.Owner)
                                 .GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
@@ -33,6 +33,18 @@ namespace Tetherwire
             {
                 return false; // Unreadable: pair again rather than fail every attempt
             }
+        }
+
+        // Only administrators and SYSTEM may read a record: machine-scoped DPAPI opens its host key for anyone
+        // who can read the file. Set on every load and save, so permissions a restored copy brought are dropped.
+        static void Restrict(string path)
+        {
+            var acl = new FileSecurity();
+            acl.SetAccessRuleProtection(true, false);
+            acl.SetOwner(Administrators);
+            foreach (var sid in new[] { Administrators, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) })
+                acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+            File.SetAccessControl(path, acl);
         }
 
         static readonly X500DistinguishedName Empty = new X500DistinguishedName(new byte[] { 0x30, 0 });
@@ -58,11 +70,13 @@ namespace Tetherwire
         public static PairingRecord Load(string udid)
         {
             var r = new PairingRecord { Udid = udid };
+            Setup.PrepareDataFolder("pairing", false);
             string path = PathOf(udid);
             if (!WrittenByAdmin(path))
                 return null;
             try
             {
+                Restrict(path);
                 var d = Plist.Read(File.ReadAllBytes(path));
                 r.HostId = (string)d["HostID"];
                 r.Buid = (string)d["SystemBUID"];
@@ -110,16 +124,15 @@ namespace Tetherwire
             try
             {
                 File.WriteAllBytes(tmp, Plist.Write(d));
-                var owner = new FileSecurity();
-                owner.SetOwner(Administrators);
-                File.SetAccessControl(tmp, owner);
+                Restrict(tmp);
                 // Replacing keeps the old file's owner: drop a file someone else left in the folder first.
                 if (File.Exists(path) && !WrittenByAdmin(path))
                     File.Delete(path);
                 if (File.Exists(path))
-                    File.Replace(tmp, path, null);
+                    File.Replace(tmp, path, null); // Keeps the old file's permissions: set them again below
                 else
                     File.Move(tmp, path);
+                Restrict(path);
             }
             finally
             {

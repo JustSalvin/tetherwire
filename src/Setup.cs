@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -12,7 +13,6 @@ using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Text;
 using System.Windows.Forms;
-using System;
 using Microsoft.Win32;
 
 namespace Tetherwire
@@ -209,7 +209,7 @@ namespace Tetherwire
         {
             var infs = new List<string>();
             using (var root = Registry.LocalMachine.OpenSubKey(
-                       @"SYSTEM\CurrentControlSet\Enum\" + Target.HardwareId))
+                       Devices.EnumKey + Target.HardwareId))
             {
                 if (root != null)
                     foreach (string instance in root.GetSubKeyNames())
@@ -358,7 +358,16 @@ namespace Tetherwire
 
         // An optional per-user task runs the protected copy at sign-in. Its name includes the user's SID, so
         // that administrators sharing the PC each have their own.
-        static string TaskName { get { return App.Title + " " + WindowsIdentity.GetCurrent().User.Value; } }
+        static string UserSid()
+        {
+            using (var me = WindowsIdentity.GetCurrent())
+                return me.User.Value;
+        }
+
+        static string TaskName(string sid)
+        {
+            return App.Title + " " + sid;
+        }
         static dynamic Scheduler()
         {
             dynamic s = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
@@ -370,7 +379,7 @@ namespace Tetherwire
         {
             try
             {
-                dynamic task = Scheduler().GetFolder(@"\").GetTask(TaskName);
+                dynamic task = Scheduler().GetFolder(@"\").GetTask(TaskName(UserSid()));
                 return task != null && task.Enabled;
             }
             catch (Exception)
@@ -387,7 +396,7 @@ namespace Tetherwire
             if (!String.Equals(Path.GetFullPath(self), Path.GetFullPath(target),
                                StringComparison.OrdinalIgnoreCase))
                 WriteIfDifferent(target, File.ReadAllBytes(self));
-            string sid = WindowsIdentity.GetCurrent().User.Value;
+            string sid = UserSid();
             dynamic scheduler = Scheduler();
             dynamic root = scheduler.GetFolder(@"\");
             dynamic def = scheduler.NewTask(0);
@@ -409,13 +418,13 @@ namespace Tetherwire
             action.Path = target;
             action.Arguments = "/login";
             action.WorkingDirectory = Folder;
-            root.RegisterTaskDefinition(TaskName, def, 6, sid, null, 3, null);
+            root.RegisterTaskDefinition(TaskName(sid), def, 6, sid, null, 3, null);
             Log.Write("Start at sign-in enabled");
         }
 
         public static void DisableAutostart()
         {
-            Scheduler().GetFolder(@"\").DeleteTask(TaskName, 0);
+            Scheduler().GetFolder(@"\").DeleteTask(TaskName(UserSid()), 0);
             Log.Write("Start at sign-in disabled");
         }
     }

@@ -297,7 +297,8 @@ namespace Tetherwire
         {
             if (closing)
                 return;
-            string s = monitor.State, d = monitor.Detail;
+            var shown = monitor.Status; // State and detail from the same moment
+            string s = shown.Item1, d = shown.Item2;
             menu.SetText(status, s);
             menu.SetText(detail, d);
             toggle.Text = monitor.Enabled ? "Disable" : "Enable";
@@ -337,7 +338,7 @@ namespace Tetherwire
             // Show each request once until the iPhone connects or goes away: retries pass through other states.
             if (on || s == DeviceMonitor.Waiting)
                 asked = null;
-            else if (s != asked &&
+            else if (s != asked && d.Length > 0 &&
                      (s == DeviceMonitor.TrustComputer || s == DeviceMonitor.Unlock || s == DeviceMonitor.TurnOnHotspot))
             {
                 icon.ShowBalloonTip(10000, s, d, ToolTipIcon.Info);
@@ -361,13 +362,22 @@ namespace Tetherwire
         }
 
         // Ask on the UI thread and install on the worker.
+        // Ask on the UI thread and install on the worker. Exit and driver removal wait for the worker, so it waits
+        // for the answer only until the request is cancelled, and a cancelled request shows no prompt.
         bool AskDriver(Target t)
         {
-            bool yes = (bool)ui.Invoke(new Func<bool>(delegate {
-                asking = true; // Exit or driver removal from the menu would wait for this worker.
+            var gate = new object();
+            var answered = new ManualResetEvent(false);
+            bool yes = false, cancelled = false;
+            ui.BeginInvoke(new Action(delegate {
+                lock (gate)
+                    if (cancelled)
+                        return;
+                bool answer;
+                asking = true; // The menu stays closed while the prompt is open.
                 try
                 {
-                    return OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
+                    answer = OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
                                  "one-time installation on this PC.\n\n" +
                                      "Windows will make these changes.\n" +
                                      "- Trust the driver certificate created by Zadig in the machine-wide Root " +
@@ -384,7 +394,23 @@ namespace Tetherwire
                 {
                     asking = false;
                 }
+                lock (gate)
+                    if (!cancelled)
+                    {
+                        yes = answer;
+                        answered.Set();
+                    }
             }));
+            while (!answered.WaitOne(250))
+                if (SessionStop.Stop)
+                {
+                    lock (gate)
+                        cancelled = true;
+                    break;
+                }
+            answered.Dispose();
+            if (cancelled || SessionStop.Stop)
+                return false;
             if (!yes)
             {
                 Log.Write("User declined driver installation.");

@@ -15,22 +15,23 @@ namespace Tetherwire
     // Pair with the iPhone if needed and turn on tethering through a short lockdown session.
     static class Pairing
     {
-        const string MuxPrefix = @"USB\VID_05AC&PID_12A8&MI_01\";
+        const string MuxPrefix = Devices.PairingId + @"\";
         const ushort LockdownPort = 62078;
 
-        const string SavedFilters = App.Title + "UpperFilters";
+        internal const string SavedFilters = App.Title + "UpperFilters";
 
         // Suspend Apple's filters on the pairing interface and restart it under WinUSB.
         static bool RemoveAppleFilters(string id)
         {
-            if (!Devices.SuspendFilters(id, "UpperFilters", SavedFilters, "AppleKmdfFilter", "WUDFRd"))
-                return false;
-            if (UsbMode.Restart(id))
-                Log.Write("Restarted pairing interface");
-            return true;
+            lock (UsbMode.Gate) // A final restore must not run between the change and the restart.
+            {
+                if (!UsbMode.SuspendFilters(id, "UpperFilters", SavedFilters, "AppleKmdfFilter", "WUDFRd"))
+                    return false;
+                if (UsbMode.Restart(id))
+                    Log.Write("Restarted pairing interface");
+                return true;
+            }
         }
-
-        internal const string InterfaceKey = Devices.EnumKey + @"USB\VID_05AC&PID_12A8&MI_01";
 
         // After this app suspended Apple's filters, the service cannot see the iPhone until they are restored
         // and the device restarts.
@@ -40,22 +41,9 @@ namespace Tetherwire
                 return k != null && k.GetValue(SavedFilters) != null;
         }
 
-        // Restore filters this application saved for one pairing interface.
-        internal static int RestoreFilters(RegistryKey dev, RegistryKey parameters)
-        {
-            var saved = parameters.GetValue(SavedFilters) as string[];
-            if (saved == null)
-                return 0;
-            UsbMode.RestoreFilters(dev, "UpperFilters", saved);
-            parameters.DeleteValue(SavedFilters);
-            return 1;
-        }
-
         // The pairing interface of the iPhone whose USB device is parent, or null.
         static string PairingInterface(string parent)
         {
-            if (parent == null)
-                return null;
             foreach (string id in Devices.Present())
                 if (id.StartsWith(MuxPrefix, StringComparison.OrdinalIgnoreCase) &&
                     String.Equals(Devices.Parent(id), parent, StringComparison.OrdinalIgnoreCase))
@@ -84,15 +72,18 @@ namespace Tetherwire
             {
                 if ((i > 0 || restarted) && SessionStop.WaitForStop(500))
                     throw new OperationCanceledException();
-                try
+                foreach (Guid cls in Devices.Classes(id))
                 {
-                    var paths = Devices.Interfaces(id);
-                    if (paths.Count > 0)
-                        return paths[0];
-                }
-                catch (IOException)
-                {
-                    // The interface may be restarting.
+                    try
+                    {
+                        string[] paths = Devices.Interfaces(cls, id);
+                        if (paths.Length > 0)
+                            return paths[0];
+                    }
+                    catch (IOException)
+                    {
+                        // The interface may be restarting; another class may still have a path.
+                    }
                 }
             }
             why = "no WinUSB path for interface 1";
@@ -419,12 +410,19 @@ namespace Tetherwire
                 throw new IOException("Binary property lists are unsupported.");
             var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
             // Keep strings that contain only whitespace.
+            // Lockdown replies nest a few levels. Refuse deeper documents before building the tree, whose text
+            // properties recurse: a device posing as an iPhone could otherwise overflow the stack, which ends the
+            // process without cleanup. The reader itself does not recurse.
+            using (var r = XmlReader.Create(new MemoryStream(data), settings))
+                while (r.Read())
+                    if (r.Depth > MaxDepth)
+                        throw new IOException("Property list nested too deeply.");
             var doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
             using (var r = XmlReader.Create(new MemoryStream(data), settings))
                 doc.Load(r);
             XmlElement root = doc.DocumentElement;
             XmlElement first = root == null ? null : Next(root.FirstChild);
-            var d = first == null ? null : Parse(first, 0) as Dictionary<string, object>;
+            var d = first == null ? null : Parse(first) as Dictionary<string, object>;
             if (d == null)
                 throw new IOException("Invalid iPhone response.");
             return d;
@@ -437,14 +435,10 @@ namespace Tetherwire
             return (XmlElement)n;
         }
 
-        // Lockdown replies nest a few levels. A deeper reply from a device posing as an iPhone would otherwise
-        // overflow the stack, which ends the process without cleanup.
         const int MaxDepth = 32;
 
-        static object Parse(XmlElement e, int depth)
+        static object Parse(XmlElement e)
         {
-            if (depth > MaxDepth)
-                throw new IOException("Property list nested too deeply.");
             switch (e.Name)
             {
             case "string":
@@ -464,7 +458,7 @@ namespace Tetherwire
             case "array": {
                 var l = new List<object>();
                 for (var c = Next(e.FirstChild); c != null; c = Next(c.NextSibling))
-                    l.Add(Parse(c, depth + 1));
+                    l.Add(Parse(c));
                 return l;
             }
             case "dict": {
@@ -474,7 +468,7 @@ namespace Tetherwire
                     var v = Next(k.NextSibling);
                     if (k.Name != "key" || v == null)
                         throw new IOException("Invalid property list.");
-                    d[k.InnerText] = Parse(v, depth + 1);
+                    d[k.InnerText] = Parse(v);
                     k = Next(v.NextSibling);
                 }
                 return d;

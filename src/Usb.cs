@@ -46,8 +46,13 @@ namespace Tetherwire
             if (!IsLibusbK)
                 throw new InvalidOperationException("Interface 2 uses " + DriverName +
                                                     " instead of libusbK.");
-            var paths = Devices.Interfaces(Id).FindAll(
-                s => s.StartsWith(@"\\?\USB#VID_05AC&PID_12A8&MI_02#", StringComparison.OrdinalIgnoreCase));
+            string prefix = @"\\?\" + HardwareId.Replace('\\', '#') + "#";
+            var paths = new List<string>();
+            foreach (Guid cls in Devices.Classes(Id))
+                foreach (string s in Devices.Interfaces(cls, Id))
+                    if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        !paths.Exists(p => String.Equals(p, s, StringComparison.OrdinalIgnoreCase)))
+                        paths.Add(s);
             if (paths.Count != 1)
                 throw new IOException("No libusbK path. Reconnect your iPhone.");
             return paths[0];
@@ -58,7 +63,7 @@ namespace Tetherwire
     {
         void Submit(Transfer s, bool input);
         bool Wait(Transfer s, int milliseconds);
-        int Finish(Transfer s, out int size, bool wait);
+        int Finish(Transfer s, out int size);
         void Abort(bool input);
     }
 
@@ -141,7 +146,8 @@ namespace Tetherwire
             string path = t.DevicePath();
             if (!File.Exists(Path.Combine(Environment.SystemDirectory, "libusbK.dll")))
                 throw new IOException(
-                    "libusbK.dll is missing from System32. Reinstall the driver from the tray menu.");
+                    "libusbK.dll is missing from System32. Choose Options > Remove iPhone driver, then Enable to install it " +
+                    "again.");
             try
             {
                 file = CreateFileW(path, 0xc0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
@@ -300,18 +306,18 @@ namespace Tetherwire
             return s.Wait(milliseconds);
         }
 
-        public int Finish(Transfer s, out int size, bool wait)
+        public int Finish(Transfer s, out int size)
         {
             uint n;
             for (;;)
             {
-                if (UsbK_GetOverlappedResult(h, s.Over, out n, wait))
+                if (UsbK_GetOverlappedResult(h, s.Over, out n, true))
                 {
                     size = (int)n;
                     return 0;
                 }
                 int err = Marshal.GetLastWin32Error();
-                if (wait && err == 996)
+                if (err == 996)
                     continue;
                 size = 0;
                 return err;
@@ -395,10 +401,25 @@ namespace Tetherwire
         // The driver still owns the buffer: release it when the transfer completes.
         public void DisposeWhenDone()
         {
-            ThreadPool.RegisterWaitForSingleObject(signal, delegate {
+            var gate = new object();
+            RegisteredWaitHandle wait = null;
+            bool done = false;
+            RegisteredWaitHandle registered = ThreadPool.RegisterWaitForSingleObject(signal, delegate {
+                lock (gate)
+                {
+                    done = true;
+                    if (wait != null)
+                        wait.Unregister(null);
+                }
                 Active = false;
                 Dispose();
             }, null, Timeout.Infinite, true);
+            lock (gate)
+            {
+                wait = registered;
+                if (done)
+                    wait.Unregister(null); // Completed before the handle was stored
+            }
         }
 
         public void Dispose()
@@ -466,7 +487,7 @@ namespace Tetherwire
         int End(Transfer s)
         {
             int n;
-            int err = pipe.Finish(s, out n, true);
+            int err = pipe.Finish(s, out n);
             s.Active = false;
             count--;
             first = (first + 1) % Depth;
@@ -542,7 +563,7 @@ namespace Tetherwire
                     break;
                 }
                 int ignored;
-                pipe.Finish(s, out ignored, true);
+                pipe.Finish(s, out ignored);
                 s.Active = false;
                 first = (first + 1) % Depth;
                 count--;
