@@ -385,6 +385,8 @@ static class Tests
         var d = new Dictionary<string, object>();
         d["Text"] = "<a href=\"x\">&amp; 'q' ü€</a>";
         d["Key <&>"] = "";
+        d["Space"] = " \t ";
+        d["Lines\r"] = "a\r\nb\rc\n";
         d["Data"] = new byte[] { 0, 1, 254, 255 };
         d["Yes"] = true;
         d["No"] = false;
@@ -398,6 +400,8 @@ static class Tests
         var list = (List<object>)back["List"];
         Check(back.Count == d.Count && (string)back["Text"] == (string)d["Text"] && (string)back["Key <&>"] == "",
               "Plist strings");
+        Check((string)back["Space"] == " \t " && (string)back["Lines\r"] == "a\r\nb\rc\n",
+              "Plist whitespace and carriage returns");
         Check(data.Length == 4 && Lease.Same(data, 0, (byte[])d["Data"]), "Plist data");
         Check((bool)back["Yes"] && !(bool)back["No"] && (long)back["Number"] == -1234567890123L &&
               (long)back["Int"] == 42, "Plist scalars");

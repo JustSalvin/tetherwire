@@ -421,7 +421,7 @@ namespace IPhoneUsb
         static void Value(StringBuilder sb, object v)
         {
             if (v is string)
-                sb.Append("<string>").Append(SecurityElement.Escape((string)v)).Append("</string>\n");
+                sb.Append("<string>").Append(Text((string)v)).Append("</string>\n");
             else if (v is byte[])
                 sb.Append("<data>").Append(Convert.ToBase64String((byte[])v)).Append("</data>\n");
             else if (v is bool)
@@ -433,7 +433,7 @@ namespace IPhoneUsb
                 sb.Append("<dict>\n");
                 foreach (var kv in (Dictionary<string, object>)v)
                 {
-                    sb.Append("<key>").Append(SecurityElement.Escape(kv.Key)).Append("</key>\n");
+                    sb.Append("<key>").Append(Text(kv.Key)).Append("</key>\n");
                     Value(sb, kv.Value);
                 }
                 sb.Append("</dict>\n");
@@ -450,12 +450,19 @@ namespace IPhoneUsb
                                             (v == null ? "null" : v.GetType().Name));
         }
 
+        // XML parsers turn a raw carriage return into a line feed, so write it as a character reference.
+        static string Text(string s)
+        {
+            return SecurityElement.Escape(s).Replace("\r", "&#xD;");
+        }
+
         public static Dictionary<string, object> Read(byte[] data)
         {
             if (data.Length >= 6 && Encoding.ASCII.GetString(data, 0, 6) == "bplist")
                 throw new IOException("Binary property lists are unsupported.");
             var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null };
-            var doc = new XmlDocument { XmlResolver = null };
+            // Keep strings that contain only whitespace.
+            var doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
             using (var r = XmlReader.Create(new MemoryStream(data), settings))
                 doc.Load(r);
             XmlElement root = doc.DocumentElement;
