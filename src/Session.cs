@@ -70,7 +70,7 @@ namespace Tetherwire
                 using (var tun = new Tunnel())
                 {
                     stage("Preparing network adapter");
-                    tun.Open(lease, Routes.Configure);
+                    tun.Open(lease);
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();
                     Routes.SetDns(tun);
@@ -121,7 +121,7 @@ namespace Tetherwire
                 while (!SessionStop.Stop)
                 {
                     reader.Receive(process, 650);
-                    Volatile.Write(ref progress, Now);
+                    Volatile.Write(ref progress, progress + 1); // The receive loop is alive
                 }
             }
             catch (Exception e)
@@ -131,23 +131,14 @@ namespace Tetherwire
             finally
             {
                 SessionStop.Stop = true;
+                Interlocked.CompareExchange(ref failure, new OperationCanceledException(), null);
+                queue.Cancel(); // Threads waiting for a full USB queue fail now instead of after every write.
                 control.Join();
                 sender.Join();
             }
             Log.Write("Session ended. " + Health());
-            if (failure != null && !(failure is OperationCanceledException))
+            if (!(failure is OperationCanceledException))
                 throw failure;
-            try
-            {
-                lock (writer)
-                {
-                    queue.Flush();
-                }
-            }
-            catch (Exception e)
-            {
-                Log.Write("Draining the USB queue: " + e.Message);
-            }
         }
         void Guard(Action work)
         {
@@ -170,7 +161,7 @@ namespace Tetherwire
         }
         void Outbound()
         {
-            byte[] tmp = Frames.Ethernet(lease, 1500);
+            byte[] tmp = Frames.Ethernet(lease, Frames.Mtu);
             var pending = new AckBatch(WriteFrame);
             Action flush = pending.Flush;
             while (!SessionStop.Stop)

@@ -274,7 +274,7 @@ namespace Tetherwire
             int n = f.Length - data;
             if (n > 0)
             {
-                c.Deliver(f, data, n);
+                c.Deliver(f, data);
                 c.AckNo += (uint)n;
                 SendTcp(c, Ack, null, 0, 0);
             }
@@ -332,14 +332,11 @@ namespace Tetherwire
             Remote = remote;
         }
 
-        internal void Deliver(byte[] d, int off, int len)
+        // Read pumps a packet only once the previous data is consumed, so the packet becomes the buffer.
+        internal void Deliver(byte[] d, int off)
         {
-            int avail = rx.Length - rxStart;
-            var n = new byte[avail + len];
-            Buffer.BlockCopy(rx, rxStart, n, 0, avail);
-            Buffer.BlockCopy(d, off, n, avail, len);
-            rx = n;
-            rxStart = 0;
+            rx = d;
+            rxStart = off;
         }
 
         public override int Read(byte[] buffer, int offset, int count)

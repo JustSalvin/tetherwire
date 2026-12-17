@@ -174,7 +174,7 @@ namespace Tetherwire
             if (b == null || p < 0 || size < 20 || p > b.Length - size || (b[p] >> 4) != 4)
                 return 0;
             int h = (b[p] & 15) * 4, len = Bytes.U16(b, p + 2), proto = b[p + 9], tp = p + h, body = len - h;
-            if (h < 20 || len < h || len > 1500 || len > size || b[p + 8] == 0)
+            if (h < 20 || len < h || len > Frames.Mtu || len > size || b[p + 8] == 0)
                 return 0;
             int frag = Bytes.U16(b, p + 6);
             if ((frag & 0x8000) != 0)

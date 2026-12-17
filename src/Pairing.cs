@@ -18,29 +18,6 @@ namespace Tetherwire
         const string MuxPrefix = Devices.PairingId + @"\";
         const ushort LockdownPort = 62078;
 
-        internal const string SavedFilters = App.Title + "UpperFilters";
-
-        // Suspend Apple's filters on the pairing interface and restart it under WinUSB.
-        static bool RemoveAppleFilters(string id)
-        {
-            lock (UsbMode.Gate) // A final restore must not run between the change and the restart.
-            {
-                if (!UsbMode.SuspendFilters(id, "UpperFilters", SavedFilters, "AppleKmdfFilter", "WUDFRd"))
-                    return false;
-                if (UsbMode.Restart(id))
-                    Log.Write("Restarted pairing interface");
-                return true;
-            }
-        }
-
-        // After this app suspended Apple's filters, the service cannot see the iPhone until they are restored
-        // and the device restarts.
-        static bool FiltersSuspended(string id)
-        {
-            using (var k = Registry.LocalMachine.OpenSubKey(Devices.EnumKey + id + @"\Device Parameters"))
-                return k != null && k.GetValue(SavedFilters) != null;
-        }
-
         // The pairing interface of the iPhone whose USB device is parent, or null.
         static string PairingInterface(string parent)
         {
@@ -67,7 +44,7 @@ namespace Tetherwire
                 missing = true;
                 return null;
             }
-            bool restarted = RemoveAppleFilters(id);
+            bool restarted = UsbMode.SuspendPairingFilters(id);
             for (int i = 0; i < (restarted ? 20 : 10); i++)
             {
                 if ((i > 0 || restarted) && SessionStop.WaitForStop(500))
@@ -115,7 +92,7 @@ namespace Tetherwire
                 parent.Length == Devices.PhonePrefix.Length)
                 throw new IOException("The iPhone's USB device is missing. Reconnect your iPhone.");
             string pairing = PairingInterface(parent);
-            if (pairing == null || !FiltersSuspended(pairing))
+            if (pairing == null || !UsbMode.PairingFiltersSuspended(pairing))
             {
                 using (Stream service = AppleService.Connect(parent.Substring(Devices.PhonePrefix.Length), LockdownPort,
                                                              10000))
@@ -269,32 +246,24 @@ namespace Tetherwire
             string session = Str(r, "SessionID");
             object ssl;
             r.TryGetValue("EnableSessionSSL", out ssl);
-            if (ssl is bool && (bool)ssl)
+            // Only a session authenticated with the key the iPhone gave when it trusted this PC.
+            if (String.IsNullOrEmpty(session) || !(ssl is bool && (bool)ssl))
+                throw new IOException("The iPhone did not offer an encrypted session.");
+            using (var cert = rec.Identity())
+            using (var device = new X509Certificate2(rec.Device))
+            using (var tls = new SslStream(plain, true,
+                (sender, peer, chain, errors) => PairingRecord.MatchesDevice(device, peer),
+                (sender, host, list, remote, issuers) => cert))
             {
-                using (var cert = rec.Identity())
-                using (var device = new X509Certificate2(rec.Device))
-                using (var tls = new SslStream(plain, true,
-                    (sender, peer, chain, errors) => PairingRecord.MatchesDevice(device, peer),
-                    (sender, host, list, remote, issuers) => cert))
-                {
-                    tls.AuthenticateAsClient("iPhone", new X509CertificateCollection { cert },
-                                             SslProtocols.Tls12, false);
-                    Log.Write("Opened iPhone session (" + tls.SslProtocol + ")");
-                    Stop(new Lockdown(tls), session);
-                }
-            }
-            else
-            {
-                Log.Write("Opened unencrypted iPhone session");
-                Stop(ld, session);
+                tls.AuthenticateAsClient("iPhone", new X509CertificateCollection { cert }, SslProtocols.Tls12, false);
+                Log.Write("Opened iPhone session (" + tls.SslProtocol + ")");
+                Stop(new Lockdown(tls), session);
             }
             return null;
         }
 
         static void Stop(Lockdown ld, string session)
         {
-            if (session == null)
-                return;
             var q = Req("StopSession");
             q["SessionID"] = session;
             try

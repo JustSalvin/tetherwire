@@ -154,7 +154,6 @@ namespace Tetherwire
             {
                 Refresh();
             };
-            Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
             monitor.Start();
         }
@@ -515,11 +514,6 @@ namespace Tetherwire
             }
         }
 
-        static void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e)
-        {
-            RestoreApple();
-        }
-
         void Quit()
         {
             if (closing)
@@ -527,9 +521,9 @@ namespace Tetherwire
             closing = true;
             tick.Stop();
             icon.Text = App.Title + " - closing";
+            RestoreApple(); // First: Windows may end the process while the worker stops
             monitor.Quit();
             icon.Visible = false;
-            RestoreApple();
             ExitThread();
         }
 
@@ -537,7 +531,6 @@ namespace Tetherwire
         {
             if (disposing)
             {
-                Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
                 Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
                 icon.Dispose();
                 tick.Dispose();

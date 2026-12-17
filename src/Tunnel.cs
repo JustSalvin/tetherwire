@@ -151,8 +151,8 @@ namespace Tetherwire
             return Handle(CreateRandom(App.Title, App.Title, IntPtr.Zero), "Creating network adapter");
         }
 
-        // configure runs once the adapter exists, before it gets the leased address.
-        public void Open(Lease lease, Action<Tunnel> configure)
+        // Routes and interface settings are configured once the adapter exists, before it gets the leased address.
+        public void Open(Lease lease)
         {
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
@@ -168,7 +168,7 @@ namespace Tetherwire
             uint idx;
             Routes.Check(ConvertInterfaceLuidToIndex(ref row.Luid, out idx), "Interface index");
             Index = idx;
-            configure(this);
+            Routes.Configure(this);
             row.Family = 2;
             row.Ip = BitConverter.ToUInt32(lease.Ip, 0);
             row.Prefix = 28;
@@ -239,7 +239,7 @@ namespace Tetherwire
             }
             try
             {
-                if (size > 1500)
+                if (size > Frames.Mtu)
                     return -1;
                 Marshal.Copy(p, b, 14, (int)size);
                 return (int)size;

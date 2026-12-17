@@ -13,7 +13,7 @@ namespace Tetherwire
     {
         const string ValueName = "OriginalConfigurationValue";
         const string AppleFilter = "AppleLowerFilter", SavedFilters = App.Title + "LowerFilters",
-                     SavedValue = App.Title + "ConfigurationValue";
+                     SavedUpperFilters = App.Title + "UpperFilters", SavedValue = App.Title + "ConfigurationValue";
         static readonly Guid HubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
@@ -65,7 +65,7 @@ namespace Tetherwire
         // Backups and the changes they protect happen under this lock, and Reset takes it too. Once the app
         // closes (Exit or sign-out), no change starts, so the last restore cannot fall between a backup and
         // its change.
-        internal static readonly object Gate = new object();
+        static readonly object Gate = new object();
         static bool closed;
 
         // After a sign-out the user cancelled, the app keeps running without changing USB settings.
@@ -163,7 +163,7 @@ namespace Tetherwire
         }
 
         // Restart the device using a property change. Logs why it failed.
-        internal static bool Restart(string id)
+        static bool Restart(string id)
         {
             IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
             int err = Marshal.GetLastWin32Error();
@@ -209,6 +209,8 @@ namespace Tetherwire
             {
                 bool changed;
                 CheckOpen();
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException(); // Disabled while the descriptors were read
                 changed = SuspendFilters(parent, "LowerFilters", SavedFilters, AppleFilter);
                 using (var k = Registry.LocalMachine.CreateSubKey(key))
                 {
@@ -249,9 +251,33 @@ namespace Tetherwire
             return String.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
+        // Suspend Apple's filters on the pairing interface and restart it under WinUSB. False if nothing changed.
+        internal static bool SuspendPairingFilters(string id)
+        {
+            lock (Gate) // A final restore must not run between the change and the restart.
+            {
+                CheckOpen();
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException();
+                if (!SuspendFilters(id, "UpperFilters", SavedUpperFilters, "AppleKmdfFilter", "WUDFRd"))
+                    return false;
+                if (Restart(id))
+                    Log.Write("Restarted pairing interface");
+                return true;
+            }
+        }
+
+        // After this app suspended Apple's filters, the service cannot see the iPhone until they are restored
+        // and the device restarts.
+        internal static bool PairingFiltersSuspended(string id)
+        {
+            using (var k = Registry.LocalMachine.OpenSubKey(Devices.EnumKey + id + @"\Device Parameters"))
+                return k != null && k.GetValue(SavedUpperFilters) != null;
+        }
+
         // If the device's filter list includes remove[0], save the list in Device Parameters under saved and
         // take out every filter in remove. Reset restores the saved list. False if nothing changed.
-        internal static bool SuspendFilters(string id, string list, string saved, params string[] remove)
+        static bool SuspendFilters(string id, string list, string saved, params string[] remove)
         {
             lock (Gate)
             {
@@ -266,7 +292,10 @@ namespace Tetherwire
                     var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
                     using (var p = dev.CreateSubKey("Device Parameters"))
                     {
-                        p.SetValue(saved, filters, RegistryValueKind.MultiString);
+                        // An earlier backup holds the original list: Windows may have restored only part of it.
+                        bool backup = p.GetValue(saved) == null;
+                        if (backup)
+                            p.SetValue(saved, filters, RegistryValueKind.MultiString);
                         try
                         {
                             if (rest.Length == 0)
@@ -277,7 +306,8 @@ namespace Tetherwire
                         catch
                         {
                             // The filters are unchanged: a backup left behind would mark them as suspended.
-                            p.DeleteValue(saved, false);
+                            if (backup)
+                                p.DeleteValue(saved, false);
                             throw;
                         }
                     }
@@ -288,7 +318,7 @@ namespace Tetherwire
         }
 
         // Restore only saved settings and retain filters added by other drivers.
-        internal static void RestoreFilters(RegistryKey dev, string name, string[] original)
+        static void RestoreFilters(RegistryKey dev, string name, string[] original)
         {
             var current = dev.GetValue(name) as string[];
             var result = new List<string>(original);
@@ -312,7 +342,7 @@ namespace Tetherwire
                 RegistryKey hive = Registry.LocalMachine;
                 int n = Restore(hive, device, RestoreConfiguration, failures) +
                         Restore(hive, device, Saved("LowerFilters", SavedFilters), failures) +
-                        Restore(hive, Devices.EnumKey + Devices.PairingId, Saved("UpperFilters", Pairing.SavedFilters),
+                        Restore(hive, Devices.EnumKey + Devices.PairingId, Saved("UpperFilters", SavedUpperFilters),
                                 failures);
                 if (failures.Count > 0)
                     throw new IOException("Could not restore " + failures.Count + " iPhone USB settings: " +

@@ -306,7 +306,7 @@ namespace Tetherwire
             return b;
         }
 
-        static Lease Receive(Usb usb, byte[] tx, byte[] mac, byte[] id, int type)
+        static Lease Receive(Usb usb, byte[] tx, byte[] mac, byte[] id, Lease offer)
         {
             byte[] rx = new byte[Ncm.Limit];
             var frames = new List<ArraySegment<byte>>(21);
@@ -340,9 +340,9 @@ namespace Tetherwire
                     }
                     foreach (var f in frames)
                     {
-                        if (type == 5 && Check(f, mac, id, 6, null))
+                        if (offer != null && Nak(f, offer, id))
                             throw new IOException("The iPhone rejected the address (DHCPNAK).");
-                        var result = Parse(f, mac, id, type);
+                        var result = Parse(f, mac, id, offer == null ? 2 : 5);
                         if (result != null)
                             return result;
                     }
@@ -362,10 +362,10 @@ namespace Tetherwire
                 rng.GetBytes(id);
             usb.Enable();
             usb.Start();
-            Lease offer = Receive(usb, Discover(mac, id), mac, id, 2);
+            Lease offer = Receive(usb, Discover(mac, id), mac, id, null);
             Log.Write("DHCPOFFER " + offer.Address);
             long sent = Stopwatch.GetTimestamp();
-            Lease ack = Receive(usb, Request(offer, id), mac, id, 5);
+            Lease ack = Receive(usb, Request(offer, id), mac, id, offer);
             ack.Granted = sent;
             if (!Bytes.Same(ack.Ip, 0, offer.Ip) || !Bytes.Same(ack.Peer, 0, offer.Peer) || ack.Seconds < 60)
                 throw new IOException("Invalid or short DHCP lease.");
@@ -494,6 +494,8 @@ namespace Tetherwire
 
     static class Frames
     {
+        public const int Mtu = 1500, Header = 14, MaxFrame = Mtu + Header; // Ethernet, as the iPhone uses
+
         // Reserve an Ethernet header before the outbound IPv4 packet.
         public static byte[] Ethernet(Lease a, int length)
         {
@@ -576,7 +578,7 @@ namespace Tetherwire
                 var r = Header(b, p, 20, 6);
                 Bytes.Put16(r, 40, Bytes.U16(b, t + 2));
                 Bytes.Put16(r, 42, Bytes.U16(b, t));
-                long data = plen - off + ((f & 2) != 0 ? 1 : 0) + ((f & 1) != 0 ? 1 : 0);
+                int data = plen - off + ((f & 2) != 0 ? 1 : 0) + ((f & 1) != 0 ? 1 : 0);
                 if ((f & 16) != 0)
                 {
                     Array.Copy(b, t + 8, r, 44, 4);
@@ -584,7 +586,7 @@ namespace Tetherwire
                 }
                 else
                 {
-                    Bytes.Put32(r, 48, unchecked(Bytes.U32(b, t + 4) + (int)data));
+                    Bytes.Put32(r, 48, unchecked(Bytes.U32(b, t + 4) + data));
                     r[53] = 0x14;
                 }
                 r[52] = 0x50;

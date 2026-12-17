@@ -11,7 +11,7 @@ namespace Tetherwire
     // iPhone USB Ethernet is interface 2 of device 05AC:12A8.
     sealed class Target
     {
-        internal const string HardwareId = @"USB\VID_05AC&PID_12A8&MI_02";
+        internal const string HardwareId = Devices.PhoneId + "&MI_02";
         const string Prefix = HardwareId + @"\";
         public string Id, Service;
 
@@ -343,7 +343,7 @@ namespace Tetherwire
             {
                 RestoreWritePolicy();
                 if (switched && !UsbK_SetCurrentAlternateSetting(h, prev))
-                    Log.Write("Could not restore alternate USB setting.");
+                    Log.Error("Restoring the USB alternate setting", Marshal.GetLastWin32Error());
                 UsbK_Free(h);
                 h = IntPtr.Zero;
             }
@@ -403,23 +403,13 @@ namespace Tetherwire
         {
             var gate = new object();
             RegisteredWaitHandle wait = null;
-            bool done = false;
-            RegisteredWaitHandle registered = ThreadPool.RegisterWaitForSingleObject(signal, delegate {
-                lock (gate)
-                {
-                    done = true;
-                    if (wait != null)
+            lock (gate) // The callback waits until the handle it unregisters is stored.
+                wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate {
+                    lock (gate)
                         wait.Unregister(null);
-                }
-                Active = false;
-                Dispose();
-            }, null, Timeout.Infinite, true);
-            lock (gate)
-            {
-                wait = registered;
-                if (done)
-                    wait.Unregister(null); // Completed before the handle was stored
-            }
+                    Active = false;
+                    Dispose();
+                }, null, Timeout.Infinite, true);
         }
 
         public void Dispose()
@@ -444,6 +434,7 @@ namespace Tetherwire
         int first, count;
         Transfer spare;
         bool closed;
+        volatile bool cancelled;
         int Depth { get { return slots.Length; } }
 
         // packetSize is the OUT endpoint's maximum packet size. Use 0 for reads.
@@ -460,7 +451,7 @@ namespace Tetherwire
             try
             {
                 for (int i = 0; i < depth; i++)
-                    slots[i] = new Transfer(read ? Ncm.Limit : 1514);
+                    slots[i] = new Transfer(read ? Ncm.Limit : Frames.MaxFrame);
                 if (read)
                 {
                     spare = new Transfer(Ncm.Limit);
@@ -505,7 +496,7 @@ namespace Tetherwire
         // libusbK ignores SHORT_PACKET_TERMINATE when RAW_IO is on, so send it explicitly.
         public void Write(byte[] data, int len)
         {
-            if (closed || input || len < 14 || len > 1514)
+            if (closed || input || len < Frames.Header || len > Frames.MaxFrame)
                 throw new InvalidOperationException("Invalid USB write.");
             Queue(data, len);
             if (len % packet == 0)
@@ -516,7 +507,17 @@ namespace Tetherwire
         {
             while (count >= Depth)
                 End(slots[first]);
+            if (cancelled)
+                throw new OperationCanceledException();
             Start(data, len);
+        }
+
+        // From another thread: end the wait for queued writes, which the driver times out only one at a time,
+        // and refuse new ones.
+        public void Cancel()
+        {
+            cancelled = true;
+            pipe.Abort(input);
         }
 
         public void Flush()

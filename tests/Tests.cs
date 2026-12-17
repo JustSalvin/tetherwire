@@ -552,6 +552,29 @@ static class Tests
         Check(pipe.Aborts == 1, "Reads cancelled only at close");
     }
 
+    // Ending a session cancels the USB queue: queued writes are aborted and new ones refused.
+    static void CancelledWrites()
+    {
+        var pipe = new FakePipe();
+        var frame = new byte[100];
+        using (var tx = new Transfers(pipe, false, 2, 1024))
+        {
+            tx.Write(frame, frame.Length);
+            tx.Cancel();
+            Check(pipe.Aborts == 1, "Queued writes aborted");
+            bool refused = false;
+            try
+            {
+                tx.Write(frame, frame.Length);
+            }
+            catch (OperationCanceledException)
+            {
+                refused = true;
+            }
+            Check(refused && pipe.Lengths.Count == 1, "Writes refused after cancel");
+        }
+    }
+
     static void ZeroLengthPackets()
     {
         var pipe = new FakePipe();
@@ -700,6 +723,7 @@ static class Tests
         Renewals();
         Ipv6Refusals();
         PropertyLists();
+        CancelledWrites();
         PropertyListDepth();
         DataFolderLinks();
         using (var key = new RSACng(2048))

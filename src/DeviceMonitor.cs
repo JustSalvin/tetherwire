@@ -24,7 +24,7 @@ namespace Tetherwire
         long onlineSince;
         public bool Enabled { get { return enabled; } }
 
-        public string State { get { return status.Item1; } }
+        string State { get { return status.Item1; } }
 
         public Tuple<string, string> Status { get { return status; } }
 
@@ -188,6 +188,7 @@ namespace Tetherwire
                     missingDriver = null;
                     modeTried = false;
                     driverRequested = false;
+                    string note = "";
                     try
                     {
                         UsbMode.Reset();
@@ -195,8 +196,10 @@ namespace Tetherwire
                     catch (Exception e)
                     {
                         Log.Write("USB restore failed: " + Log.Describe(e));
+                        note = "Apple's USB settings could not be restored. Enable and disable again, or exit, " +
+                               "to retry.";
                     }
-                    Show("Disabled", "");
+                    Show("Disabled", note);
                     lock (sync)
                     {
                         if (!enabled)
