@@ -12,6 +12,10 @@ using System.Windows.Forms;
 // example), which the elevated process would otherwise try first. Wintun is loaded from its verified path
 // before any call, and Windows reuses that module by name.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+[assembly: System.Reflection.AssemblyTitle("Tetherwire")]
+[assembly: System.Reflection.AssemblyProduct("Tetherwire")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 
 namespace Tetherwire
 {
@@ -91,6 +95,7 @@ namespace Tetherwire
         readonly NotifyIcon icon = new NotifyIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly ToolStripMenuItem status, detail, speed, toggle, driver, autostart;
+        readonly int speedWidth; // Fits any speed, so the menu keeps its width when numbers replace "..."
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         readonly DeviceWindow ui = new DeviceWindow();
         readonly DeviceMonitor monitor;
@@ -129,6 +134,10 @@ namespace Tetherwire
                 new ToolStripItem[] { status, detail, speed, new ToolStripSeparator(), toggle, driver,
                                       options, new ToolStripSeparator(),
                                       new ToolStripMenuItem("Exit", null, delegate { Quit(); }) });
+            speed.Text = "Download 8888   Upload 8888 Mbit/s";
+            speed.Visible = true;
+            speedWidth = menu.GetPreferredSize(Size.Empty).Width;
+            speed.Visible = false;
             options.DropDownOpening += delegate
             {
                 autostart.Checked = Setup.AutostartEnabled();
@@ -265,6 +274,9 @@ namespace Tetherwire
             else
                 lastSession = null;
             speed.Visible = on;
+            var min = on ? new Size(speedWidth, 0) : Size.Empty;
+            if (menu.MinimumSize != min)
+                menu.MinimumSize = min;
             Icon next = on ? online : monitor.NeedsDriver || s.StartsWith("Retrying") ? warning : offline;
             if (icon.Icon != next)
                 icon.Icon = next;
