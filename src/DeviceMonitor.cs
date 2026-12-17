@@ -113,6 +113,18 @@ namespace IPhoneUsb
 
         void Loop()
         {
+            // Undo USB settings left by a run that did not exit cleanly. They apply at the next cable
+            // connection, and Ensure saves and changes them again if the iPhone still needs it.
+            try
+            {
+                int n = UsbMode.Reset();
+                if (n > 0)
+                    Log.Write("Restored " + n + " USB settings left by a previous run");
+            }
+            catch (Exception e)
+            {
+                Log.Write("USB restore failed: " + Describe(e));
+            }
             int errors = 0;
             bool asked = false;
             while (true)
