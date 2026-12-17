@@ -76,6 +76,8 @@ namespace IPhoneUsb
         public static readonly byte[] Phone = { 172, 20, 10, 1 };
         public byte[] Mac, Peer, Ip;
         public uint Seconds;
+        // Lease times count from the reply, not from the end of the adapter setup.
+        public readonly long Granted = Stopwatch.GetTimestamp();
         public bool RouterConfirmed;
         public string Address { get { return new IPAddress(Ip).ToString(); } }
 

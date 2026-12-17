@@ -38,7 +38,6 @@ namespace IPhoneUsb
         readonly Renewal leases;
         readonly object writer = new object();
         readonly List<ArraySegment<byte>> frames = new List<ArraySegment<byte>>(21);
-        readonly Stopwatch age = Stopwatch.StartNew();
         Exception failure;
         long progress;
         public long Received, Sent;
@@ -46,7 +45,7 @@ namespace IPhoneUsb
         public string Address { get { return lease.Address; } }
         long Now
         {
-            get { return age.ElapsedMilliseconds / 1000; }
+            get { return (Stopwatch.GetTimestamp() - lease.Granted) / Stopwatch.Frequency; }
         }
 
         Session(Tunnel t, Lease a, string id, Transfers tx)
