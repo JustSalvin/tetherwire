@@ -149,6 +149,269 @@ static class Tests
         Check(filter.Accept(packet, 0, 40, false) == 0, "Private destination");
     }
 
+    static readonly byte[] ClientMac = { 2, 0, 0, 0, 0, 1 }, PhoneMac = { 2, 0, 0, 0, 0, 2 }, Xid = { 1, 2, 3, 4 };
+
+    // Ones' complement sum folded to 16 bits. A block with a valid checksum sums to 0xffff.
+    static int Fold(byte[] b, int p, int n, long acc)
+    {
+        for (int i = 0; i < n; i += 2)
+            acc += (b[p + i] << 8) | (i + 1 < n ? b[p + i + 1] : 0);
+        while (acc > 0xffff)
+            acc = (acc & 0xffff) + (acc >> 16);
+        return (int)acc;
+    }
+
+    static byte[] Clear(byte[] b, int at, int n)
+    {
+        Array.Clear(b, at, n);
+        return b;
+    }
+
+    static void Sign(byte[] f)
+    {
+        f[24] = f[25] = 0;
+        int sum = ~Fold(f, 14, 20, 0) & 0xffff;
+        f[24] = (byte)(sum >> 8);
+        f[25] = (byte)sum;
+    }
+
+    // A broadcast DHCP reply from the iPhone for 172.20.10.host, reusing the Discover layout.
+    // Options: type at 282, server id at 285, mask at 291, router at 297, lease 3600 s at 303, END at 309.
+    static byte[] Reply(byte[] id, int type, byte host)
+    {
+        var f = Dhcp.Discover(ClientMac, id);
+        PhoneMac.CopyTo(f, 6);
+        Lease.Phone.CopyTo(f, 26);
+        Sign(f);
+        f[35] = 67;
+        f[37] = 68;
+        f[42] = 2;
+        new byte[] { 172, 20, 10, host }.CopyTo(f, 58);
+        new byte[] { 53, 1, (byte)type, 54, 4, 172, 20, 10, 1, 1, 4, 255, 255, 255, 240,
+                     3, 4, 172, 20, 10, 1, 51, 4, 0, 0, 14, 16, 255 }.CopyTo(f, 282);
+        return f;
+    }
+
+    static Lease Parse(byte[] f, int type)
+    {
+        return Dhcp.Parse(new ArraySegment<byte>(f), ClientMac, Xid, type);
+    }
+
+    static void Reject(string what, Action<byte[]> change)
+    {
+        var f = Reply(Xid, 5, 3);
+        change(f);
+        Check(Parse(f, 5) == null, what);
+    }
+
+    static void DhcpReplies()
+    {
+        Check(Fold(Dhcp.Discover(ClientMac, Xid), 14, 20, 0) == 0xffff, "Discover IPv4 checksum");
+        var offer = Parse(Clear(Reply(Xid, 2, 3), 303, 6), 2);
+        Check(offer != null && offer.Address == "172.20.10.3" && Lease.Same(offer.Peer, 0, PhoneMac) &&
+              offer.RouterConfirmed, "DHCPOFFER without lease time");
+        var f = Reply(Xid, 5, 14);
+        var block = new byte[f.Length + 9];
+        f.CopyTo(block, 7);
+        var ack = Dhcp.Parse(new ArraySegment<byte>(block, 7, f.Length), ClientMac, Xid, 5);
+        Check(ack != null && ack.Address == "172.20.10.14" && ack.Seconds == 3600 && ack.RouterConfirmed &&
+              Lease.Same(ack.Peer, 0, PhoneMac) && ack.Mac == ClientMac, "DHCPACK at an offset");
+        var plain = Parse(Clear(Reply(Xid, 5, 2), 297, 6), 5);
+        Check(plain != null && plain.Address == "172.20.10.2" && !plain.RouterConfirmed, "DHCPACK without router");
+        Check(Parse(Reply(Xid, 2, 3), 5) == null && Parse(Reply(Xid, 5, 3), 2) == null, "Wrong message type");
+        Check(Parse(Reply(new byte[] { 1, 2, 3, 5 }, 5, 3), 5) == null, "Wrong transaction");
+        Check(Dhcp.Parse(new ArraySegment<byte>(Reply(Xid, 5, 3)), PhoneMac, Xid, 5) == null, "Wrong client MAC");
+        foreach (byte host in new byte[] { 0, 1, 15 })
+            Check(Parse(Reply(Xid, 5, host), 5) == null, "Address 172.20.10." + host);
+        Reject("Other subnet", x => x[60] = 11);
+        Reject("IPv4 checksum", x => x[25] ^= 1);
+        Reject("Not from the iPhone", x => { x[29] = 9; Sign(x); });
+        Reject("Option past the end", x => x[304] = 200);
+        Reject("Truncated options", x => x[39] = 16); // UDP length 272 ends inside option 51
+        Reject("Missing END", x => x[309] = 0);
+        Reject("Foreign server", x => x[290] = 9);
+        Reject("Missing server", x => Clear(x, 285, 6));
+        Reject("Missing mask", x => Clear(x, 291, 6));
+        Reject("Foreign router", x => x[302] = 9);
+        Reject("Missing lease time", x => Clear(x, 303, 6));
+        Reject("Duplicate option 53", x => new byte[] { 53, 1, 5, 255 }.CopyTo(x, 309));
+
+        var lease = new Lease { Mac = ClientMac, Peer = PhoneMac, Ip = new byte[] { 172, 20, 10, 3 } };
+        var nak = new ArraySegment<byte>(Reply(Xid, 6, 0));
+        Check(Dhcp.Nak(nak, lease, Xid), "DHCPNAK");
+        Check(!Dhcp.Nak(nak, lease, new byte[] { 1, 2, 3, 5 }), "DHCPNAK for another transaction");
+        Check(!Dhcp.Nak(new ArraySegment<byte>(Reply(Xid, 5, 3)), lease, Xid), "DHCPACK is not a DHCPNAK");
+        nak.Array[11] = 9;
+        Check(!Dhcp.Nak(nak, lease, Xid), "DHCPNAK from another MAC");
+        var all = new byte[] { 255, 255, 255, 255, 255, 255 };
+        foreach (bool broadcast in new[] { false, true })
+        {
+            var r = Dhcp.Renewal(lease, Xid, broadcast);
+            Check(Lease.Same(r, 0, broadcast ? all : PhoneMac) && Lease.Same(r, 6, ClientMac) &&
+                  Lease.Same(r, 30, broadcast ? Lease.Copy(all, 0, 4) : Lease.Phone) &&
+                  Lease.Same(r, 26, lease.Ip) && Lease.Same(r, 54, lease.Ip) && Lease.Same(r, 46, Xid) &&
+                  r[52] == 0 && r[284] == 3 && Fold(r, 14, 20, 0) == 0xffff,
+                  broadcast ? "Broadcast renewal" : "Unicast renewal");
+        }
+    }
+
+    static bool Throws(Action action)
+    {
+        try { action(); }
+        catch (IOException) { return true; }
+        return false;
+    }
+
+    static void Renewals()
+    {
+        // Lease 3600 s from time 0: T1 1800, T2 3150, give up at 3595.
+        var lease = new Lease { Mac = ClientMac, Peer = PhoneMac, Ip = new byte[] { 172, 20, 10, 3 },
+                                Seconds = 3600 };
+        var sent = new List<byte[]>();
+        int updated = -1;
+        Action<byte[]> send = sent.Add;
+        Action<int> update = x => updated = x;
+        var r = new Renewal(lease);
+        Check(!r.Tick(1799, send, update) && sent.Count == 0 && r.Left(1799) == 1796, "No renewal before T1");
+        Check(!r.Tick(1800, send, update) && sent.Count == 1 && Lease.Same(sent[0], 0, PhoneMac), "Unicast at T1");
+        Check(!r.Tick(1859, send, update) && sent.Count == 1, "Wait before retry");
+        Check(!r.Tick(1860, send, update) && sent.Count == 2 && Lease.Same(sent[1], 0, PhoneMac), "Retry");
+        Check(!r.Tick(3150, send, update) && sent.Count == 3 && sent[2][0] == 255 && sent[2][30] == 255,
+              "Broadcast at T2");
+        Check(Throws(() => r.Tick(3595, send, update)) && sent.Count == 3 && updated == -1, "Expiry");
+
+        r = new Renewal(lease);
+        r.Tick(1800, send, update);
+        var id = Lease.Copy(sent[sent.Count - 1], 46, 4);
+        r.Input(new ArraySegment<byte>(Reply(Xid, 5, 3)));
+        Check(!r.Tick(1810, send, update) && updated == -1, "Ignore other transaction");
+        r.Input(new ArraySegment<byte>(Reply(id, 5, 3)));
+        Check(r.Tick(1810, send, update) && updated == 3585 && r.Left(1810) == 3585, "Renewed lease");
+        int count = sent.Count;
+        Check(!r.Tick(3599, send, update) && sent.Count == count, "No renewal before new T1");
+        Check(!r.Tick(3600, send, update) && sent.Count == count + 1, "Renewal at new T1");
+        id = Lease.Copy(sent[count], 46, 4);
+        var bad = new[] { Reply(id, 5, 4), Clear(Reply(id, 5, 3), 297, 6), Reply(id, 6, 0) };
+        for (int i = 0; i < bad.Length; i++)
+            Check(Throws(() => r.Input(new ArraySegment<byte>(bad[i]))), "Rejected renewal " + i);
+    }
+
+    // IPv6 packet from 2001:db8::1 to 2001:db8:1::2 starting with the given upper-layer bytes.
+    static byte[] Ip6(int next, int payload, params byte[] upper)
+    {
+        var b = new byte[40 + payload];
+        b[0] = 0x60;
+        b[4] = (byte)(payload >> 8);
+        b[5] = (byte)payload;
+        b[6] = (byte)next;
+        b[7] = 64;
+        b[8] = b[24] = 0x20;
+        b[9] = b[25] = 1;
+        b[10] = b[26] = 0xd;
+        b[11] = b[27] = 0xb8;
+        b[23] = 1;
+        b[29] = 1;
+        b[39] = 2;
+        upper.CopyTo(b, 40);
+        return b;
+    }
+
+    // Verify a TCP or ICMPv6 checksum including the IPv6 pseudo-header.
+    static bool Valid6(byte[] r, int proto)
+    {
+        int n = r.Length - 40;
+        return Fold(r, 40, n, Fold(r, 8, 32, 0) + n + proto) == 0xffff;
+    }
+
+    static void Ipv6Refusals()
+    {
+        // SYN with an MSS option from port 50000 to 443, sequence 0x12345678.
+        var syn = Ip6(6, 24, 0xc3, 0x50, 1, 0xbb, 0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0, 0x60, 2, 0xff, 0xff,
+                      0, 0, 0, 0, 2, 4, 5, 0xb4);
+        var frame = new byte[14 + syn.Length + 6];
+        syn.CopyTo(frame, 14);
+        var r = Ipv6.Refusal(frame, 14, syn.Length);
+        Check(r != null && r.Length == 60 && r[0] == 0x60 && r[4] == 0 && r[5] == 20 && r[6] == 6 &&
+              Lease.Same(r, 8, Lease.Copy(syn, 24, 16)) && Lease.Same(r, 24, Lease.Copy(syn, 8, 16)) &&
+              Lease.Same(r, 40, new byte[] { 1, 0xbb, 0xc3, 0x50, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x79, 0x50,
+                                             0x14 }) &&
+              Valid6(r, 6), "TCP reset for SYN");
+        // PSH/ACK with three data bytes acknowledging 0xa1b2c3d4.
+        var data = Ip6(6, 23, 0xc3, 0x50, 1, 0xbb, 0, 0, 0, 1, 0xa1, 0xb2, 0xc3, 0xd4, 0x50, 0x18, 1, 0,
+                       0, 0, 0, 0, 1, 2, 3);
+        r = Ipv6.Refusal(data, 0, data.Length);
+        Check(r != null && Lease.Same(r, 44, new byte[] { 0xa1, 0xb2, 0xc3, 0xd4, 0, 0, 0, 0, 0x50, 4 }) &&
+              Valid6(r, 6), "TCP reset for ACK");
+        // UDP to port 53 with five payload bytes, so the quoted packet has an odd length.
+        var udp = Ip6(17, 13, 0xc3, 0x50, 0, 53, 0, 13, 0, 0, 1, 2, 3, 4, 5);
+        var m = Ipv6.Refusal(udp, 0, udp.Length);
+        Check(m != null && m.Length == 48 + udp.Length && m[4] == 0 && m[5] == 8 + udp.Length && m[6] == 58 &&
+              m[40] == 1 && m[41] == 1 && Lease.Same(m, 44, new byte[4]) && Lease.Same(m, 48, udp) &&
+              Lease.Same(m, 8, Lease.Copy(udp, 24, 16)) && Valid6(m, 58), "ICMPv6 for UDP");
+        var large = Ip6(17, 1400, 0xc3, 0x50, 0, 53, 5, 0x78);
+        for (int i = 48; i < large.Length; i++)
+            large[i] = (byte)i;
+        m = Ipv6.Refusal(large, 0, large.Length);
+        Check(m != null && m.Length == 1280 && Lease.Same(m, 48, Lease.Copy(large, 0, 1232)) && Valid6(m, 58),
+              "ICMPv6 quote limit");
+        var ping = Ip6(58, 8, 128, 0, 0, 0, 0, 1, 0, 1);
+        Check(Ipv6.Refusal(ping, 0, ping.Length) != null, "ICMPv6 for echo request");
+
+        var reset = (byte[])data.Clone();
+        reset[53] = 0x14;
+        var multicast = (byte[])syn.Clone();
+        multicast[24] = 0xff;
+        var link = (byte[])syn.Clone();
+        link[24] = 0xfe;
+        link[25] = 0x80;
+        var silent = new[] { Ip6(58, 8, 1, 4), reset, multicast, link, Clear((byte[])syn.Clone(), 8, 16) };
+        var names = new[] { "ICMPv6 error", "TCP reset", "Multicast", "Link-local", "Unspecified source" };
+        for (int i = 0; i < silent.Length; i++)
+            Check(Ipv6.Refusal(silent[i], 0, silent[i].Length) == null, "No reply to " + names[i]);
+        Check(Ipv6.Refusal(syn, 0, syn.Length - 1) == null, "Truncated IPv6 packet");
+    }
+
+    static bool Rejects(string text)
+    {
+        try { Plist.Read(System.Text.Encoding.UTF8.GetBytes(text)); }
+        catch (IOException) { return true; }
+        return false;
+    }
+
+    static void PropertyLists()
+    {
+        var inner = new Dictionary<string, object>();
+        inner["Deep"] = new List<object> { "x", 7L, new byte[0] };
+        var d = new Dictionary<string, object>();
+        d["Text"] = "<a href=\"x\">&amp; 'q' ü€</a>";
+        d["Key <&>"] = "";
+        d["Data"] = new byte[] { 0, 1, 254, 255 };
+        d["Yes"] = true;
+        d["No"] = false;
+        d["Number"] = -1234567890123L;
+        d["Int"] = 42;
+        d["Inner"] = inner;
+        d["List"] = new List<object> { "s", new Dictionary<string, object>(), false };
+        var back = Plist.Read(Plist.Write(d));
+        var data = (byte[])back["Data"];
+        var deep = (List<object>)((Dictionary<string, object>)back["Inner"])["Deep"];
+        var list = (List<object>)back["List"];
+        Check(back.Count == d.Count && (string)back["Text"] == (string)d["Text"] && (string)back["Key <&>"] == "",
+              "Plist strings");
+        Check(data.Length == 4 && Lease.Same(data, 0, (byte[])d["Data"]), "Plist data");
+        Check((bool)back["Yes"] && !(bool)back["No"] && (long)back["Number"] == -1234567890123L &&
+              (long)back["Int"] == 42, "Plist scalars");
+        Check(deep.Count == 3 && (string)deep[0] == "x" && (long)deep[1] == 7 && ((byte[])deep[2]).Length == 0,
+              "Plist nested dictionary");
+        Check(list.Count == 3 && (string)list[0] == "s" && ((Dictionary<string, object>)list[1]).Count == 0 &&
+              !(bool)list[2], "Plist list");
+        Check(Rejects("bplist00Ñ\u0001\u0002"), "Binary plist");
+        Check(Rejects("<plist><dict><key>a</key></dict></plist>"), "Key without value");
+        Check(Rejects("<plist><dict><string>a</string><string>b</string></dict></plist>"), "Value without key");
+        Check(Rejects("<plist><dict><key>a</key><foo/></dict></plist>"), "Unknown element");
+        Check(Rejects("<plist><array/></plist>") && Rejects("<plist/>"), "Root is not a dictionary");
+    }
+
     static X509Certificate2 Certificate(RSA key)
     {
         var request = new CertificateRequest("CN=Test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -161,6 +424,10 @@ static class Tests
         Acknowledgements();
         Frames();
         Filtering();
+        DhcpReplies();
+        Renewals();
+        Ipv6Refusals();
+        PropertyLists();
         using (var key = new RSACng(2048))
         using (var other = new RSACng(2048))
         using (var saved = Certificate(key))
