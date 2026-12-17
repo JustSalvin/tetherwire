@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 
@@ -9,7 +10,7 @@ namespace IPhoneUsb
     sealed class DeviceMonitor
     {
         readonly AutoResetEvent wake = new AutoResetEvent(false);
-        readonly ManualResetEvent idle = new ManualResetEvent(false);
+        readonly ManualResetEvent idle = new ManualResetEvent(false), paused = new ManualResetEvent(false);
         readonly object sync = new object();
         readonly Thread worker;
         readonly Func<Target, bool> askDriver;
@@ -20,6 +21,7 @@ namespace IPhoneUsb
         volatile bool needsDriver;
         bool modeTried, denied;
         int revision;
+        long onlineSince;
         public bool Enabled { get { return enabled; } }
 
         public string State { get { return state; } }
@@ -66,12 +68,13 @@ namespace IPhoneUsb
             }
         }
 
-        // End the session before the PC sleeps and start a fresh one when it wakes up.
+        // End the session before the PC sleeps and start a fresh one when it wakes up. Windows allows about
+        // two seconds for the suspend notification, so wait briefly for the session to close.
         public void SetSleeping(bool on)
         {
             lock (sync)
             {
-                if (sleeping == on)
+                if (quit || sleeping == on)
                     return;
                 sleeping = on;
                 revision++;
@@ -79,6 +82,8 @@ namespace IPhoneUsb
                     SessionStop.Stop = true;
                 wake.Set();
             }
+            if (on)
+                paused.WaitOne(1500);
         }
 
         public bool WaitForIdle()
@@ -105,6 +110,7 @@ namespace IPhoneUsb
             {
                 wake.Dispose();
                 idle.Dispose();
+                paused.Dispose();
             }
         }
 
@@ -161,8 +167,13 @@ namespace IPhoneUsb
                 {
                     // Asleep: keep the USB settings and wait for the PC to wake up.
                     watchDevices = false;
+                    needsDriver = false;
                     Show("Paused", "The connection resumes when the PC wakes up.");
+                    paused.Set();
                     wake.WaitOne();
+                    paused.Reset();
+                    // The iPhone may come back without its network interface: allow a new attempt.
+                    modeTried = false;
                     continue;
                 }
                 if (!active)
@@ -300,7 +311,7 @@ namespace IPhoneUsb
                                             s =>
                                             {
                                                 current = s;
-                                                errors = 0;
+                                                Volatile.Write(ref onlineSince, Stopwatch.GetTimestamp());
                                                 Show("Connected", "");
                                             });
                             }
@@ -317,6 +328,7 @@ namespace IPhoneUsb
                                                            "then reconnect the cable."),
                                                       e);
                             }
+                            errors = 0;
                             delay = 1;
                         }
                     }
@@ -331,13 +343,23 @@ namespace IPhoneUsb
                     {
                         if (!quit && rev == revision)
                         {
-                            bool online = current != null;
-                            if (online || (t != null && !UsbMode.IsPresent(t.Id)))
+                            // Unplugging the cable or sleeping ends a working session with a USB error, often
+                            // before Windows removes the device: reconnect at once. A session that fails soon
+                            // after connecting gets the growing delay, so a recurring fault cannot loop quickly.
+                            bool online = current != null, lasted = online &&
+                                Stopwatch.GetTimestamp() - Volatile.Read(ref onlineSince) > 10 * Stopwatch.Frequency;
+                            if (lasted)
                             {
-                                // Unplugging the cable or sleeping ends a working session with a USB error,
-                                // often before Windows removes the device. Reconnect at once.
-                                Log.Write(online ? "Connection lost: " + Describe(e) : "iPhone disconnected");
+                                errors = 0;
                                 delay = 1;
+                                Show("Connection lost", Describe(e));
+                                Log.Write("Connection lost: " + Describe(e));
+                            }
+                            else if (!online && t != null && !UsbMode.IsPresent(t.Id))
+                            {
+                                delay = 1;
+                                Show("Waiting for iPhone", "");
+                                Log.Write("iPhone disconnected");
                             }
                             else
                             {
