@@ -1,0 +1,432 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Security.Cryptography;
+
+namespace IPhoneUsb
+{
+    // iOS NTB16 blocks contain one Ethernet frame per NDP entry.
+    static class Ncm
+    {
+        public const int Limit = 65536, Header = 108;
+        static int LE(byte[] b, int p)
+        {
+            return b[p] | b[p + 1] << 8;
+        }
+
+        static bool Tag(byte[] b, int p, string s)
+        {
+            for (int i = 0; i < 4; i++)
+                if (b[p + i] != s[i])
+                    return false;
+            return true;
+        }
+
+        public static bool Tagged(byte[] b, int size)
+        {
+            return b != null && b.Length >= 4 && size >= 4 && Tag(b, 0, "NCMH");
+        }
+
+        static void Need(bool ok, string s)
+        {
+            if (!ok)
+                throw new InvalidDataException(s);
+        }
+
+        public static List<ArraySegment<byte>> Split(byte[] b, int size, List<ArraySegment<byte>> list)
+        {
+            list.Clear();
+            Need(b != null && size <= b.Length && size >= Header && size <= Limit, "Invalid NTB size");
+            Need(Tagged(b, size) && LE(b, 4) == 12 && LE(b, 10) == 12, "NTH16");
+            int end = LE(b, 8);
+            if (end == 0 && size == Limit)
+                end = Limit;
+            Need(end >= Header && end <= size, "Invalid NTB length");
+            Need(Tag(b, 12, "NCM0") && LE(b, 18) == 0, "NDP16");
+            int ndp = LE(b, 16);
+            Need(ndp >= 16 && ndp <= 96 && ndp % 4 == 0, "Invalid NDP16 length");
+            int highestEnd = Header;
+            for (int p = 20; p + 4 <= 12 + ndp; p += 4)
+            {
+                int offset = LE(b, p), length = LE(b, p + 2);
+                if (offset == 0 && length == 0)
+                {
+                    Need(list.Count != 0, "Empty NTB");
+                    return list;
+                }
+                Need(offset >= Header && length >= 14 && length <= end - offset, "Frame outside block");
+                // Ordered frames need one bounds check. Check all previous ranges for out-of-order frames.
+                if (offset < highestEnd)
+                {
+                    foreach (var f in list)
+                        Need(offset >= f.Offset + f.Count || offset + length <= f.Offset,
+                             "Overlapping frames");
+                }
+                highestEnd = Math.Max(highestEnd, offset + length);
+                list.Add(new ArraySegment<byte>(b, offset, length));
+            }
+            throw new InvalidDataException("Missing NDP terminator");
+        }
+    }
+
+    sealed class Lease
+    {
+        public static readonly byte[] Phone = { 172, 20, 10, 1 };
+        public byte[] Mac, Peer, Ip;
+        public uint Seconds;
+        public bool RouterConfirmed;
+        public string Address { get { return new IPAddress(Ip).ToString(); } }
+
+        public static bool Same(byte[] a, int i, byte[] b)
+        {
+            for (int j = 0; j < b.Length; j++)
+                if (a[i + j] != b[j])
+                    return false;
+            return true;
+        }
+
+        public static byte[] Copy(byte[] a, int i, int n)
+        {
+            var b = new byte[n];
+            Array.Copy(a, i, b, 0, n);
+            return b;
+        }
+
+        public static bool Local(byte[] ip)
+        {
+            return ip.Length == 4 && ip[0] == 172 && ip[1] == 20 && ip[2] == 10 && ip[3] < 16;
+        }
+
+        public static bool ValidMac(byte[] mac)
+        {
+            return mac.Length == 6 && (mac[0] & 1) == 0 && !Array.TrueForAll(mac, x => x == 0);
+        }
+    }
+
+    static class Dhcp
+    {
+        static readonly byte[] Mask = { 255, 255, 255, 240 };
+        static void Put(byte[] b, int i, int value)
+        {
+            b[i] = (byte)(value >> 8);
+            b[i + 1] = (byte)value;
+        }
+
+        static int Get(byte[] b, int i)
+        {
+            return (b[i] << 8) | b[i + 1];
+        }
+
+        static int Checksum(byte[] b, int p, int size)
+        {
+            int acc = 0;
+            for (int i = 0; i < size; i += 2)
+                acc += Get(b, p + i);
+            while (acc > 65535)
+                acc = (acc >> 16) + (acc & 65535);
+            return (~acc) & 65535;
+        }
+
+        public static byte[] Discover(byte[] mac, byte[] id)
+        {
+            if (mac == null || mac.Length != 6 || id == null || id.Length != 4)
+                throw new ArgumentException();
+            byte[] b = new byte[342];
+            for (int i = 0; i < 6; i++)
+                b[i] = 255;
+            Array.Copy(mac, 0, b, 6, 6);
+            Put(b, 12, 2048);
+            b[14] = 0x45;
+            Put(b, 16, 328);
+            b[22] = 64;
+            b[23] = 17;
+            for (int i = 30; i < 34; i++)
+                b[i] = 255;
+            Put(b, 24, Checksum(b, 14, 20));
+            Put(b, 34, 68);
+            Put(b, 36, 67);
+            Put(b, 38, 308);
+            b[42] = 1;
+            b[43] = 1;
+            b[44] = 6;
+            Array.Copy(id, 0, b, 46, 4);
+            b[52] = 128;
+            Array.Copy(mac, 0, b, 70, 6);
+            byte[] opts = { 99, 130, 83, 99, 53, 1, 1, 55, 3, 1, 3, 6, 255 };
+            Array.Copy(opts, 0, b, 278, opts.Length);
+            return b;
+        }
+
+        static bool Check(ArraySegment<byte> frame, byte[] mac, byte[] id, int type)
+        {
+            byte[] b = frame.Array;
+            int p = frame.Offset;
+            if (frame.Count < 282 || Get(b, p + 12) != 2048)
+                return false;
+            p += 14;
+            int h = (b[p] & 15) * 4, iplen = Get(b, p + 2);
+            if ((b[p] >> 4) != 4 || h < 20 || iplen < h + 248 || iplen > frame.Count - 14 || b[p + 9] != 17 ||
+                (Get(b, p + 6) & 0x3fff) != 0 || Checksum(b, p, h) != 0)
+                return false;
+            p += h;
+            int u = Get(b, p + 4);
+            if (Get(b, p) != 67 || Get(b, p + 2) != 68 || u > iplen - h || u < 248)
+                return false;
+            int end = p + u;
+            p += 8;
+            if (b[p] != 2 || b[p + 1] != 1 || b[p + 2] != 6)
+                return false;
+            for (int i = 0; i < 4; i++)
+                if (b[p + 4 + i] != id[i])
+                    return false;
+            for (int i = 0; i < 6; i++)
+                if (b[p + 28 + i] != mac[i])
+                    return false;
+            if (Get(b, p + 236) != 0x6382 || Get(b, p + 238) != 0x5363)
+                return false;
+            p += 240;
+            while (p < end)
+            {
+                int code = b[p++];
+                if (code == 255 || p >= end)
+                    return false;
+                if (code == 0)
+                    continue;
+                int len = b[p++];
+                if (len > end - p)
+                    return false;
+                if (code == 53)
+                    return len == 1 && b[p] == type;
+                p += len;
+            }
+            return false;
+        }
+
+        internal static Lease Parse(ArraySegment<byte> f, byte[] mac, byte[] id, int type)
+        {
+            if (!Check(f, mac, id, type))
+                return null;
+            byte[] b = f.Array;
+            int s = f.Offset;
+            if (!Lease.Same(b, s + 26, Lease.Phone))
+                return null;
+            int udp = s + 14 + (b[s + 14] & 15) * 4, end = udp + Get(b, udp + 4);
+            var a = new Lease { Mac = mac, Peer = Lease.Copy(b, s + 6, 6), Ip = Lease.Copy(b, udp + 24, 4) };
+            if (!Lease.ValidMac(a.Peer) || !Lease.Local(a.Ip) || a.Ip[3] < 2 || a.Ip[3] > 14)
+                return null;
+            bool server = false, mask = false, kind = false, expiry = false;
+            int p = udp + 248;
+            while (p < end)
+            {
+                int code = b[p++];
+                if (code == 255)
+                    return server && mask && kind && (type == 2 || expiry) ? a : null;
+                if (code == 0)
+                    continue;
+                if (p >= end)
+                    return null;
+                int n = b[p++];
+                if (n > end - p)
+                    return null;
+                if (code == 53)
+                {
+                    if (kind || n != 1 || b[p] != type)
+                        return null;
+                    kind = true;
+                }
+                if (code == 54)
+                {
+                    if (server || n != 4 || !Lease.Same(b, p, Lease.Phone))
+                        return null;
+                    server = true;
+                }
+                if (code == 1)
+                {
+                    if (mask || n != 4 || !Lease.Same(b, p, Mask))
+                        return null;
+                    mask = true;
+                }
+                if (code == 3)
+                {
+                    if (n < 4 || n % 4 != 0 || !Lease.Same(b, p, Lease.Phone))
+                        return null;
+                    a.RouterConfirmed = true;
+                }
+                if (code == 51)
+                {
+                    if (expiry || n != 4)
+                        return null;
+                    expiry = true;
+                    a.Seconds = ((uint)Get(b, p) << 16) | (uint)Get(b, p + 2);
+                }
+                p += n;
+            }
+            return null;
+        }
+
+        static byte[] Request(Lease a, byte[] id)
+        {
+            byte[] b = Discover(a.Mac, id);
+            byte[] opts = { 53, 1, 3, 50, 4, 0, 0, 0, 0, 54, 4, 0, 0, 0, 0, 55, 3, 1, 3, 6, 255 };
+            Array.Copy(opts, 0, b, 282, opts.Length);
+            Array.Copy(a.Ip, 0, b, 287, 4);
+            Array.Copy(Lease.Phone, 0, b, 293, 4);
+            return b;
+        }
+
+        static Lease Receive(Usb usb, byte[] tx, byte[] mac, byte[] id, int type)
+        {
+            byte[] rx = new byte[Ncm.Limit];
+            var frames = new List<ArraySegment<byte>>(21);
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                usb.Send(tx);
+                var t = Stopwatch.StartNew();
+                while (t.ElapsedMilliseconds < 3200 && !SessionStop.Stop)
+                {
+                    int n = usb.Read(rx);
+                    if (!Ncm.Tagged(rx, n))
+                        continue;
+                    foreach (var f in Ncm.Split(rx, n, frames))
+                    {
+                        if (type == 5 && Check(f, mac, id, 6))
+                            throw new IOException("The iPhone rejected the address (DHCPNAK).");
+                        var result = Parse(f, mac, id, type);
+                        if (result != null)
+                            return result;
+                    }
+                }
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException();
+            }
+            throw new IOException("The iPhone did not assign an address. Check Personal Hotspot.");
+        }
+
+        public static Lease Acquire(Usb usb)
+        {
+            byte[] mac = usb.GetMac(), id = new byte[4];
+            if (!Lease.ValidMac(mac))
+                throw new InvalidDataException("Invalid MAC address.");
+            using (var rng = RandomNumberGenerator.Create())
+                rng.GetBytes(id);
+            usb.Enable();
+            usb.Start();
+            Lease offer = Receive(usb, Discover(mac, id), mac, id, 2);
+            Log.Write("DHCPOFFER " + offer.Address);
+            Lease ack = Receive(usb, Request(offer, id), mac, id, 5);
+            if (!Lease.Same(ack.Ip, 0, offer.Ip) || !Lease.Same(ack.Peer, 0, offer.Peer) || ack.Seconds < 60)
+                throw new IOException("Invalid or short DHCP lease.");
+            Log.Write("DHCPACK " + ack.Address + "/28, lease " + ack.Seconds + " s");
+            return ack;
+        }
+
+        internal static byte[] Renewal(Lease a, byte[] id, bool broadcast)
+        {
+            byte[] b = Discover(a.Mac, id);
+            if (!broadcast)
+            {
+                Array.Copy(a.Peer, b, 6);
+                Array.Copy(Lease.Phone, 0, b, 30, 4);
+            }
+            Array.Copy(a.Ip, 0, b, 26, 4);
+            Put(b, 24, 0);
+            Put(b, 24, Checksum(b, 14, 20));
+            b[52] = 0;
+            Array.Copy(a.Ip, 0, b, 54, 4);
+            b[284] = 3; // DHCPREQUEST with ciaddr set and no options 50 or 54
+            return b;
+        }
+
+        internal static bool Nak(ArraySegment<byte> f, Lease a, byte[] id)
+        {
+            return Check(f, a.Mac, id, 6) && Lease.Same(f.Array, f.Offset + 6, a.Peer) &&
+                   Lease.Same(f.Array, f.Offset + 26, Lease.Phone);
+        }
+    }
+
+    // Renew leases on the outbound queue. Only the receive loop reads the endpoint.
+    sealed class Renewal
+    {
+        readonly Lease a;
+        readonly object gate = new object();
+        long issued, renew, rebind, stop, next;
+        byte[] transaction;
+        Lease answer;
+        public Renewal(Lease lease)
+        {
+            a = lease;
+            Schedule(0, lease.Seconds);
+        }
+
+        internal static int Duration(uint seconds)
+        {
+            return (int)Math.Min(seconds, 86400U);
+        }
+        void Schedule(long start, uint raw)
+        {
+            int life = Duration(raw);
+            if (life < 60)
+                throw new IOException("DHCP lease too short.");
+            renew = start + life / 2;
+            rebind = start + life * 7 / 8;
+            stop = start + life - 5;
+            next = renew;
+        }
+
+        public int Left(long now)
+        {
+            return (int)Math.Max(0, stop - now);
+        }
+
+        public void Input(ArraySegment<byte> frame)
+        {
+            lock (gate)
+            {
+                if (transaction == null || answer != null)
+                    return;
+                if (Dhcp.Nak(frame, a, transaction))
+                    throw new IOException("The iPhone rejected the lease renewal.");
+                var ack = Dhcp.Parse(frame, a.Mac, transaction, 5);
+                if (ack == null)
+                    return;
+                if (!Lease.Same(ack.Peer, 0, a.Peer) || !Lease.Same(ack.Ip, 0, a.Ip) ||
+                    !ack.RouterConfirmed || ack.Seconds < 60)
+                    throw new IOException("DHCP settings changed. Reconnecting.");
+                answer = ack;
+            }
+        }
+
+        public bool Tick(long now, Action<byte[]> send, Action<int> update)
+        {
+            byte[] packet = null;
+            lock (gate)
+            {
+                if (now >= stop)
+                    throw new IOException("USB lease about to expire. Reconnecting.");
+                if (answer != null)
+                {
+                    Schedule(issued, answer.Seconds);
+                    if (Left(now) < 15)
+                        throw new IOException("Late DHCP response.");
+                    update(Left(now));
+                    answer = null;
+                    transaction = null;
+                    return true;
+                }
+                if (now < next)
+                    return false;
+                transaction = new byte[4];
+                using (var rng = RandomNumberGenerator.Create())
+                    rng.GetBytes(transaction);
+                issued = now;
+                packet = Dhcp.Renewal(a, transaction, now >= rebind);
+                long boundary = now < rebind ? rebind : stop;
+                next = Math.Min(boundary, now + Math.Max(5, Math.Min(60, (boundary - now) / 2)));
+            }
+            send(packet);
+            return false;
+        }
+    }
+}

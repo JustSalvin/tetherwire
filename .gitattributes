@@ -1,0 +1,7 @@
+* text=auto
+*.cs text eol=lf
+*.cmd text eol=crlf
+*.sh text eol=lf
+*.rsp text eol=lf
+*.md text eol=lf
+vendor/** -text

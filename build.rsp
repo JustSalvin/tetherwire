@@ -1,0 +1,15 @@
+-nologo
+-target:winexe
+-platform:x64
+-optimize+
+-warnaserror+
+-out:bin/iPhoneUSB.exe
+-win32manifest:src/iPhoneUSB.manifest
+-resource:vendor/wintun/wintun.dll,wintun.dll
+-resource:vendor/driver/appleusbethernet_(interface_2).inf,driver/appleusbethernet_(interface_2).inf
+-resource:vendor/driver/AppleUSBEthernet_(Interface_2).cat,driver/AppleUSBEthernet_(Interface_2).cat
+-resource:vendor/driver/amd64/libusb0.dll,driver/amd64/libusb0.dll
+-resource:vendor/driver/amd64/libusb0_x86.dll,driver/amd64/libusb0_x86.dll
+-resource:vendor/driver/amd64/libusbK.dll,driver/amd64/libusbK.dll
+-resource:vendor/driver/amd64/libusbK.sys,driver/amd64/libusbK.sys
+-resource:vendor/driver/amd64/libusbK_x86.dll,driver/amd64/libusbK_x86.dll

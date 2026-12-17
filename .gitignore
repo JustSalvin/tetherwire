@@ -1,0 +1,13 @@
+/bin/
+/.cache/
+/.vs/
+*.user
+*.suo
+*.log
+*.plist
+*.pfx
+*.key
+*.p12
+*.tmp
+*.exe
+*.pdb

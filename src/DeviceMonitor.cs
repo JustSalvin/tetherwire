@@ -1,0 +1,321 @@
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Threading;
+
+namespace IPhoneUsb
+{
+    // One worker owns the device from detection through disconnect and retry.
+    sealed class DeviceMonitor
+    {
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        readonly ManualResetEvent idle = new ManualResetEvent(false);
+        readonly object sync = new object();
+        readonly Thread worker;
+        readonly Func<Target, bool> askDriver;
+        readonly Action changed;
+        volatile bool enabled = true, quit, driverRequested, watchDevices;
+        volatile Session current;
+        volatile string state = "Starting", detail = "";
+        volatile bool needsDriver;
+        bool modeTried, denied;
+        int revision;
+        public bool Enabled { get { return enabled; } }
+
+        public string State { get { return state; } }
+
+        public string Detail { get { return detail; } }
+
+        public Session Current { get { return current; } }
+
+        public bool NeedsDriver { get { return needsDriver; } }
+
+        // The driver prompt returns true after a successful installation.
+        public DeviceMonitor(Func<Target, bool> askDriver, Action changed)
+        {
+            this.askDriver = askDriver;
+            this.changed = changed;
+            worker = new Thread(Loop);
+            worker.IsBackground = true;
+            worker.Name = "iPhone monitor";
+        }
+
+        public void Start()
+        {
+            worker.Start();
+        }
+
+        public void DeviceChanged()
+        {
+            if (enabled && !quit && watchDevices)
+                wake.Set();
+        }
+
+        public void SetEnabled(bool on)
+        {
+            lock (sync)
+            {
+                if (enabled == on)
+                    return;
+                if (on)
+                    idle.Reset();
+                enabled = on;
+                revision++;
+                SessionStop.Stop = true;
+                wake.Set();
+            }
+        }
+
+        public bool WaitForIdle()
+        {
+            return idle.WaitOne(10000);
+        }
+
+        public void RequestDriver()
+        {
+            driverRequested = true;
+            wake.Set();
+        }
+
+        public void Quit()
+        {
+            lock (sync)
+            {
+                quit = true;
+                revision++;
+                SessionStop.Stop = true;
+                wake.Set();
+            }
+            if (worker.Join(10000))
+            {
+                wake.Dispose();
+                idle.Dispose();
+            }
+        }
+
+        internal static string Describe(Exception e)
+        {
+            var w = e as Win32Exception;
+            if (w == null)
+                return e.Message;
+            string native = new Win32Exception(w.NativeErrorCode).Message;
+            return w.Message == native ? native + " (" + w.NativeErrorCode + ")"
+                                       : w.Message + ": " + native + " (" + w.NativeErrorCode + ")";
+        }
+        void Show(string s, string d)
+        {
+            if (state == s && detail == d)
+                return;
+            state = s;
+            detail = d;
+            changed();
+        }
+
+        void Loop()
+        {
+            int errors = 0;
+            bool asked = false;
+            while (true)
+            {
+                int rev;
+                bool active;
+                lock (sync)
+                {
+                    if (quit)
+                        return;
+                    rev = revision;
+                    active = enabled;
+                    if (active)
+                        SessionStop.Stop = false;
+                    else
+                        wake.Reset();
+                }
+                if (!active)
+                {
+                    watchDevices = false;
+                    needsDriver = false;
+                    modeTried = false;
+                    driverRequested = false;
+                    try
+                    {
+                        UsbMode.Reset();
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Write("USB restore failed: " + Describe(e));
+                    }
+                    Show("Disabled", "");
+                    lock (sync)
+                    {
+                        if (!enabled)
+                            idle.Set();
+                    }
+                    wake.WaitOne();
+                    continue;
+                }
+                int delay = 2;
+                try
+                {
+                    watchDevices = true;
+                    bool present;
+                    var t = Target.Find(out present);
+                    if (t == null)
+                    {
+                        needsDriver = false;
+                        asked = false;
+                        if (!present)
+                        {
+                            modeTried = false;
+                            denied = false;
+                            Show("Waiting for iPhone",
+                                 "Connect your iPhone by USB and turn on Personal Hotspot.");
+                            // WM_DEVICECHANGE wakes the worker. Poll occasionally in case a notification was
+                            // missed.
+                            delay = 30;
+                        }
+                        else if (!modeTried)
+                        {
+                            watchDevices = false;
+                            // Windows selected a configuration without USB networking.
+                            modeTried = true;
+                            Show("Enabling USB tethering", "Checking USB configurations.");
+                            UsbMode.Result mode;
+                            try
+                            {
+                                mode = UsbMode.Ensure();
+                            }
+                            catch
+                            {
+                                modeTried = false;
+                                throw;
+                            }
+                            switch (mode)
+                            {
+                            case UsbMode.Result.Applied:
+                                Show("Enabling USB tethering",
+                                     "The USB connection is restarting. Wait a few seconds.");
+                                delay = 4;
+                                break;
+                            case UsbMode.Result.Replug:
+                                Show("Reconnect your iPhone",
+                                     "USB networking is ready. Unplug the cable and reconnect it.");
+                                break;
+                            case UsbMode.Result.NoNetworkMode:
+                                Show("USB tethering unavailable", "The iPhone did not offer a USB network " +
+                                                                  "interface. See the log for details.");
+                                break;
+                            default:
+                                Show("iPhone connected, hotspot unavailable",
+                                     "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.");
+                                break;
+                            }
+                        }
+                        else if (state == "Enabling USB tethering")
+                        {
+                            Show("iPhone connected, hotspot unavailable",
+                                 "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.");
+                        }
+                        else
+                            delay = 30;
+                    }
+                    else if (!t.IsLibusbK)
+                    {
+                        needsDriver = true;
+                        Show("Driver required", "The USB network interface uses " + t.DriverName +
+                                                    ". Choose \"Install iPhone driver\".");
+                        if (!asked || driverRequested)
+                        {
+                            watchDevices = false;
+                            asked = true;
+                            driverRequested = false;
+                            Show("Installing driver", "Follow the prompts to continue.");
+                            delay = askDriver(t) ? 1 : 3;
+                        }
+                        else
+                            delay = 30;
+                    }
+                    else
+                    {
+                        needsDriver = false;
+                        if (denied)
+                        {
+                            Show("Trust request declined",
+                                 "Disconnect and reconnect your iPhone to try again.");
+                            delay = 30;
+                        }
+                        else
+                        {
+                            // Creating the virtual adapter also triggers WM_DEVICECHANGE.
+                            watchDevices = false;
+                            Show("Connecting to iPhone", "Opening a pairing session.");
+                            string skipped;
+                            try
+                            {
+                                skipped = Pairing.Unlock(Show);
+                            }
+                            catch (PairingDenied)
+                            {
+                                denied = true;
+                                throw;
+                            }
+                            try
+                            {
+                                Session.Run(t, s => Show(s, ""),
+                                            s =>
+                                            {
+                                                current = s;
+                                                errors = 0;
+                                                Show("Connected", "");
+                                            });
+                            }
+                            catch (Exception e)
+                            {
+                                if (current != null || skipped == null || e is OperationCanceledException)
+                                    throw;
+                                // Report a missing pairing driver only if the network never came up.
+                                throw new IOException("This PC could not pair with the iPhone (" + skipped +
+                                                          "). " +
+                                                          ("Windows Update needs to install the Apple " +
+                                                           "driver. Keep this PC online ") +
+                                                          ("with the iPhone connected for a few minutes, " +
+                                                           "then reconnect the cable."),
+                                                      e);
+                            }
+                            delay = 1;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception e)
+                {
+                    watchDevices = false;
+                    lock (sync)
+                    {
+                        if (!quit && rev == revision)
+                        {
+                            delay = Math.Min(30, 2 << Math.Min(4, errors++));
+                            Show("Retrying in " + delay + " s", Describe(e));
+                            Log.Write("Error: " + Describe(e));
+                        }
+                    }
+                }
+                finally
+                {
+                    if (current != null)
+                    {
+                        current = null;
+                        if (enabled && !quit && state == "Connected")
+                            Show("Waiting for iPhone", "");
+                        else
+                            changed();
+                    }
+                }
+                if (quit)
+                    return;
+                wake.WaitOne(delay * 1000);
+            }
+        }
+    }
+}
