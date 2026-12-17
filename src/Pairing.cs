@@ -57,12 +57,13 @@ namespace IPhoneUsb
             return true;
         }
 
+        internal const string InterfaceKey = @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8&MI_01";
+
         // After this app suspended Apple's filters, the service cannot see the iPhone until they are restored
         // and the device restarts.
         static bool FiltersSuspended()
         {
-            using (var root = Registry.LocalMachine.OpenSubKey(
-                       @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8&MI_01"))
+            using (var root = Registry.LocalMachine.OpenSubKey(InterfaceKey))
             {
                 if (root == null)
                     return false;
@@ -74,30 +75,15 @@ namespace IPhoneUsb
             return false;
         }
 
-        // Restore filters saved by this application.
-        public static int RestoreFilters()
+        // Restore filters this application saved for one pairing interface.
+        internal static int RestoreFilters(RegistryKey dev, RegistryKey parameters)
         {
-            int restored = 0;
-            using (var root = Registry.LocalMachine.OpenSubKey(
-                       @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8&MI_01", true))
-            {
-                if (root == null)
-                    return 0;
-                foreach (string inst in root.GetSubKeyNames())
-                {
-                    using (var dev = root.OpenSubKey(inst, true))
-                    using (var k = dev == null ? null : dev.OpenSubKey("Device Parameters", true))
-                    {
-                        var saved = k == null ? null : k.GetValue(SavedFilters) as string[];
-                        if (saved == null)
-                            continue;
-                        UsbMode.RestoreFilters(dev, "UpperFilters", saved);
-                        k.DeleteValue(SavedFilters);
-                        restored++;
-                    }
-                }
-            }
-            return restored;
+            var saved = parameters.GetValue(SavedFilters) as string[];
+            if (saved == null)
+                return 0;
+            UsbMode.RestoreFilters(dev, "UpperFilters", saved);
+            parameters.DeleteValue(SavedFilters);
+            return 1;
         }
 
         static string InterfacePath(string id)

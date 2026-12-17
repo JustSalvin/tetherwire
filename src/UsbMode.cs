@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -305,7 +306,7 @@ namespace IPhoneUsb
         internal static void RestoreFilters(RegistryKey dev, string name, string[] original)
         {
             var current = dev.GetValue(name) as string[];
-            var result = new System.Collections.Generic.List<string>(original);
+            var result = new List<string>(original);
             if (current != null)
                 foreach (string filter in current)
                     if (!result.Exists(f => Same(f, filter)))
@@ -314,51 +315,80 @@ namespace IPhoneUsb
         }
 
         static readonly object restoreLock = new object();
+        // Restore each saved setting on its own: a failure keeps that backup for the next attempt and does not
+        // stop the others. Throws after trying them all.
         public static int Reset()
         {
             lock (restoreLock)
-                return ResetDevices() + Pairing.RestoreFilters();
+            {
+                var failures = new List<Exception>();
+                const string device = @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8";
+                RegistryKey hive = Registry.LocalMachine;
+                int n = Restore(hive, device, RestoreConfiguration, failures) +
+                        Restore(hive, device, RestoreParentFilters, failures) +
+                        Restore(hive, Pairing.InterfaceKey, Pairing.RestoreFilters, failures);
+                if (failures.Count > 0)
+                    throw new IOException("Could not restore " + failures.Count + " iPhone USB settings: " +
+                                          failures[0].Message, failures[0]);
+                return n;
+            }
         }
 
-        static int ResetDevices()
+        // Run restore on the Device Parameters of every instance of a device.
+        internal static int Restore(RegistryKey hive, string path, Func<RegistryKey, RegistryKey, int> restore,
+                                    List<Exception> failures)
         {
-            int removed = 0;
-            using (var root = Registry.LocalMachine.OpenSubKey(
-                       @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8", true))
+            int n = 0;
+            try
             {
-                if (root == null)
-                    return 0;
-                foreach (string serial in root.GetSubKeyNames())
+                using (var root = hive.OpenSubKey(path, true))
                 {
-                    using (var dev = root.OpenSubKey(serial, true))
-                    using (var k = dev == null ? null : dev.OpenSubKey("Device Parameters", true))
+                    if (root == null)
+                        return 0;
+                    foreach (string instance in root.GetSubKeyNames())
                     {
-                        if (k == null)
-                            continue;
-                        object saved0 = k.GetValue(SavedValue);
-                        if (saved0 is int)
+                        try
                         {
-                            k.SetValue(ValueName, (int)saved0, RegistryValueKind.DWord);
-                            k.DeleteValue(SavedValue);
-                            removed++;
+                            using (var dev = root.OpenSubKey(instance, true))
+                            using (var k = dev == null ? null : dev.OpenSubKey("Device Parameters", true))
+                                if (k != null)
+                                    n += restore(dev, k);
                         }
-                        else if (String.Equals(saved0 as string, "", StringComparison.Ordinal))
+                        catch (Exception e)
                         {
-                            k.DeleteValue(ValueName, false);
-                            k.DeleteValue(SavedValue);
-                            removed++;
-                        }
-                        var saved = k.GetValue(SavedFilters) as string[];
-                        if (saved != null)
-                        {
-                            RestoreFilters(dev, "LowerFilters", saved);
-                            k.DeleteValue(SavedFilters);
-                            removed++;
+                            failures.Add(e);
                         }
                     }
                 }
             }
-            return removed;
+            catch (Exception e)
+            {
+                failures.Add(e);
+            }
+            return n;
+        }
+
+        static int RestoreConfiguration(RegistryKey dev, RegistryKey parameters)
+        {
+            object saved = parameters.GetValue(SavedValue);
+            if (saved is int)
+                parameters.SetValue(ValueName, (int)saved, RegistryValueKind.DWord);
+            else if (String.Equals(saved as string, "", StringComparison.Ordinal))
+                parameters.DeleteValue(ValueName, false);
+            else
+                return 0;
+            parameters.DeleteValue(SavedValue);
+            return 1;
+        }
+
+        static int RestoreParentFilters(RegistryKey dev, RegistryKey parameters)
+        {
+            var saved = parameters.GetValue(SavedFilters) as string[];
+            if (saved == null)
+                return 0;
+            RestoreFilters(dev, "LowerFilters", saved);
+            parameters.DeleteValue(SavedFilters);
+            return 1;
         }
     }
 }

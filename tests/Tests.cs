@@ -4,6 +4,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using IPhoneUsb;
+using Microsoft.Win32;
 
 // Offline checks. This entry point never starts the tray or opens a device.
 static class Tests
@@ -495,10 +496,42 @@ static class Tests
         Check(AppleService.FindDevice(new Dictionary<string, object>(), phone) == -1, "Empty device list");
     }
 
+    // A failing device keeps its backup and does not stop the others.
+    static void IndependentRestore()
+    {
+        const string path = @"Software\iPhoneUSB-tests";
+        Registry.CurrentUser.DeleteSubKeyTree(path, false);
+        try
+        {
+            foreach (string name in new[] { "A", "B", "C" })
+                using (var k = Registry.CurrentUser.CreateSubKey(path + "\\" + name + @"\Device Parameters"))
+                    k.SetValue("Saved", 1);
+            Registry.CurrentUser.CreateSubKey(path + @"\D").Dispose();
+            var failures = new List<Exception>();
+            int n = UsbMode.Restore(Registry.CurrentUser, path, (dev, k) =>
+            {
+                if (dev.Name.EndsWith("\\B"))
+                    throw new UnauthorizedAccessException("denied");
+                k.DeleteValue("Saved");
+                return 1;
+            }, failures);
+            Check(n == 2 && failures.Count == 1, "Restore continues after a failing device");
+            using (var b = Registry.CurrentUser.OpenSubKey(path + @"\B\Device Parameters"))
+                Check(b.GetValue("Saved") != null, "Failed restore keeps its backup");
+            Check(UsbMode.Restore(Registry.CurrentUser, path + @"\Missing", (dev, k) => 1, failures) == 0 &&
+                  failures.Count == 1, "Missing device key restores nothing");
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(path, false);
+        }
+    }
+
     static void Main()
     {
         Acknowledgements();
         ZeroLengthPackets();
+        IndependentRestore();
         AppleServiceMessages();
         Frames();
         Filtering();
