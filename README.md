@@ -41,7 +41,7 @@ the app. Both **Disable** and **Exit** leave the libusbK driver installed.
 | Component | What changes |
 | --- | --- |
 | USB driver | The installer binds libusbK to network interface 2. It trusts the bundled Zadig catalog certificate in the local machine's Root and Trusted Publishers stores. The [third-party notes](THIRD_PARTY.md) include its thumbprint. |
-| USB configuration | If the iPhone network interface is missing, the app may switch USB configurations. Without Apple Mobile Device Service it may suspend Apple filter entries on the pairing interface. It saves the previous settings for restoration. Reconnecting the cable applies the restored settings. |
+| USB configuration | If the iPhone network interface is missing, the app may switch the USB configuration and suspend Apple's filter on the iPhone device. If Apple Mobile Device Service is not running or cannot see the iPhone, the app may suspend Apple's filters on the pairing interface. It saves the previous settings and restores them on Disable, Exit and the next start. Reconnecting the cable applies the restored settings. |
 | Network | During a session the app adds a low-metric default route and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. |
 | Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\iPhoneUSB` and registers an elevated scheduled task named `iPhoneUSB`. Toggle it off to remove the task. |
 | Local files | Native components are extracted to `%ProgramFiles%\iPhoneUSB` as needed. New pairing records are stored in `%ProgramData%\iPhoneUSB\pairing`. Windows DPAPI protects the host private key. |

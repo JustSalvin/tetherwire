@@ -287,7 +287,7 @@ namespace IPhoneUsb
                             string skipped;
                             try
                             {
-                                skipped = Pairing.Unlock(Show);
+                                skipped = Pairing.Unlock(t, Show);
                             }
                             catch (PairingDenied)
                             {

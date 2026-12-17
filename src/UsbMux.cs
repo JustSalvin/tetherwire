@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace IPhoneUsb
@@ -433,26 +435,33 @@ namespace IPhoneUsb
     {
         const int Port = 27015;
 
-        // A stream to a port on the first USB iPhone the service lists, or null if the service is not
-        // running, lists no USB iPhone within waitMs, or refuses the connection.
-        public static Stream Connect(ushort port, int waitMs)
+        // A stream to a port on the iPhone with this serial number. Null if the service is not running, is not
+        // Apple's, or does not list the iPhone within waitMs: the caller then uses WinUSB. Throws IOException
+        // if the service fails while it runs: retry later instead of taking interface 1 from it.
+        public static Stream Connect(string serial, ushort port, int waitMs)
         {
+            if (serial == null || !Trusted())
+                return null;
+            var waited = Stopwatch.StartNew();
             NetworkStream c = null;
             try
             {
                 long device;
-                for (int waited = 0;; waited += 500)
+                while (true)
                 {
                     using (var s = Open())
                     {
                         if (s == null)
                             return null;
-                        device = FirstUsbDevice(Call(s, Request("ListDevices")));
+                        device = FindDevice(Call(s, Request("ListDevices")), serial);
                     }
                     if (device >= 0)
                         break;
-                    if (waited >= waitMs)
+                    if (waited.ElapsedMilliseconds >= waitMs)
+                    {
+                        Log.Write("Apple Mobile Device Service does not list this iPhone");
                         return null;
+                    }
                     if (SessionStop.WaitForStop(500))
                         throw new OperationCanceledException();
                 }
@@ -464,19 +473,17 @@ namespace IPhoneUsb
                 q["PortNumber"] = (long)(ushort)IPAddress.HostToNetworkOrder(unchecked((short)port));
                 object result;
                 Call(c, q).TryGetValue("Number", out result);
-                if (result is long && (long)result == 0)
-                {
-                    var open = c;
-                    c = null;
-                    return open;
-                }
-                Log.Write("Apple Mobile Device Service refused the connection (" + result + ")");
-                return null;
+                if (!(result is long) || (long)result != 0)
+                    throw new IOException("Apple Mobile Device Service refused the connection (" + result + ").");
+                var open = c;
+                c = null;
+                return open;
             }
-            catch (IOException e)
+            catch (Exception e)
             {
-                Log.Write("Apple Mobile Device Service: " + e.Message);
-                return null;
+                if (e is OperationCanceledException || e is IOException)
+                    throw;
+                throw new IOException("Invalid reply from Apple Mobile Device Service.", e);
             }
             finally
             {
@@ -487,21 +494,95 @@ namespace IPhoneUsb
 
         static NetworkStream Open()
         {
-            var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            Socket sock = null;
             try
             {
+                sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
                 IAsyncResult pending = sock.BeginConnect(IPAddress.Loopback, Port, null, null);
-                if (pending.AsyncWaitHandle.WaitOne(500))
+                using (pending.AsyncWaitHandle)
                 {
-                    sock.EndConnect(pending);
-                    return new NetworkStream(sock, true) { ReadTimeout = 15000, WriteTimeout = 15000 };
+                    if (pending.AsyncWaitHandle.WaitOne(1000))
+                    {
+                        sock.EndConnect(pending);
+                        var s = new NetworkStream(sock, true) { ReadTimeout = 5000, WriteTimeout = 5000 };
+                        sock = null;
+                        return s;
+                    }
                 }
             }
             catch (SocketException)
             {
             }
-            sock.Close();
+            finally
+            {
+                if (sock != null)
+                    sock.Close();
+            }
             return null;
+        }
+
+        [DllImport("iphlpapi.dll")]
+        static extern uint GetExtendedTcpTable(byte[] table, ref int size, bool sort, int family, int tableClass,
+                                               uint reserved);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref int size);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr h);
+
+        // Any local program can listen on the port when the service is stopped. Trust only a program installed
+        // under Program Files, which standard users cannot write to.
+        static bool Trusted()
+        {
+            int size = 4096;
+            byte[] table = null;
+            uint err = 122;
+            for (int attempt = 0; attempt < 4 && err == 122; attempt++) // ERROR_INSUFFICIENT_BUFFER
+            {
+                table = new byte[size];
+                err = GetExtendedTcpTable(table, ref size, false, 2, 3, 0); // AF_INET, TCP_TABLE_OWNER_PID_LISTENER
+            }
+            if (err != 0)
+                return false;
+            int rows = BitConverter.ToInt32(table, 0);
+            for (int i = 0; i < rows && 4 + 24 * (i + 1) <= table.Length; i++)
+            {
+                int row = 4 + 24 * i; // MIB_TCPROW_OWNER_PID: state, address, port, remote address, port, PID
+                uint address = BitConverter.ToUInt32(table, row + 4);
+                int localPort = (table[row + 8] << 8) | table[row + 9];
+                if (localPort == Port && (address == 0x0100007F || address == 0))
+                    return FromProgramFiles(BitConverter.ToInt32(table, row + 20));
+            }
+            return false;
+        }
+
+        static bool FromProgramFiles(int pid)
+        {
+            IntPtr h = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if (h == IntPtr.Zero)
+                return false;
+            try
+            {
+                var name = new StringBuilder(1024);
+                int length = name.Capacity;
+                if (!QueryFullProcessImageNameW(h, 0, name, ref length))
+                    return false;
+                string path = name.ToString(0, length);
+                foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles,
+                                               Environment.SpecialFolder.ProgramFilesX86 })
+                {
+                    string root = Environment.GetFolderPath(folder).TrimEnd('\\');
+                    if (root.Length > 0 && path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                Log.Write("Ignoring " + Path.GetFileName(path) + " on port " + Port + ": not under Program Files");
+                return false;
+            }
+            finally
+            {
+                CloseHandle(h);
+            }
         }
 
         static Dictionary<string, object> Request(string type)
@@ -536,22 +617,27 @@ namespace IPhoneUsb
         {
             byte[] h = Lockdown.Exactly(s, 16);
             int len = BitConverter.ToInt32(h, 0);
-            if (len < 16 || len > 1 << 20 || BitConverter.ToInt32(h, 8) != 8)
+            if (len <= 16 || len > 1 << 20 || BitConverter.ToInt32(h, 8) != 8)
                 throw new IOException("Invalid reply.");
             return Plist.Read(Lockdown.Exactly(s, len - 16));
         }
 
-        internal static long FirstUsbDevice(Dictionary<string, object> reply)
+        // The USB entry whose serial number matches the iPhone's USB serial (the service adds a dash).
+        internal static long FindDevice(Dictionary<string, object> reply, string serial)
         {
             object list;
             reply.TryGetValue("DeviceList", out list);
             foreach (object item in list as List<object> ?? new List<object>())
             {
                 var d = item as Dictionary<string, object>;
-                object props, type, id;
-                if (d != null && d.TryGetValue("Properties", out props) && props is Dictionary<string, object> &&
-                    ((Dictionary<string, object>)props).TryGetValue("ConnectionType", out type) &&
-                    type as string == "USB" && d.TryGetValue("DeviceID", out id) && id is long)
+                object props, id, type, number;
+                if (d == null || !d.TryGetValue("DeviceID", out id) || !(id is long) ||
+                    !d.TryGetValue("Properties", out props) || !(props is Dictionary<string, object>))
+                    continue;
+                var p = (Dictionary<string, object>)props;
+                if (p.TryGetValue("ConnectionType", out type) && type as string == "USB" &&
+                    p.TryGetValue("SerialNumber", out number) && number is string &&
+                    String.Equals(((string)number).Replace("-", ""), serial, StringComparison.OrdinalIgnoreCase))
                     return (long)id;
             }
             return -1;

@@ -18,6 +18,20 @@ namespace IPhoneUsb
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
         static extern int CM_Locate_DevNodeW(out uint dn, string id, uint flags);
+        // The iPhone's USB serial number: the last part of the instance ID of the interface's parent.
+        internal static string SerialOf(string interfaceId)
+        {
+            uint node, parent;
+            var buffer = new char[512];
+            if (CM_Locate_DevNodeW(out node, interfaceId, 0) != 0 || CM_Get_Parent(out parent, node, 0) != 0 ||
+                CM_Get_Device_IDW(parent, buffer, buffer.Length, 0) != 0)
+                return null;
+            string id = new string(buffer).Split('\0')[0];
+            if (!id.StartsWith(ParentPrefix, StringComparison.OrdinalIgnoreCase) || id.Length == ParentPrefix.Length)
+                return null;
+            return id.Substring(ParentPrefix.Length);
+        }
+
         internal static bool IsPresent(string id)
         {
             uint node;

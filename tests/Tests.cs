@@ -460,10 +460,11 @@ static class Tests
         Check(String.Join(",", pipe.Lengths) == "512,0,1024,0", "Zero-length writes for 512-byte packets");
     }
 
-    static Dictionary<string, object> Device(long id, string type)
+    static Dictionary<string, object> Device(long id, string type, string serial)
     {
         var props = new Dictionary<string, object>();
         props["ConnectionType"] = type;
+        props["SerialNumber"] = serial;
         var d = new Dictionary<string, object>();
         d["DeviceID"] = id;
         d["Properties"] = props;
@@ -481,12 +482,17 @@ static class Tests
         Check(back["MessageType"] as string == "ListDevices", "usbmux plist round trip");
         Check(Throws(() => AppleService.Read(new MemoryStream(new byte[16]))), "usbmux short header rejected");
 
+        // An iPad listed first, then the tethering iPhone; the service adds a dash to the USB serial.
+        const string phone = "000081400002A4B6C8D0E1F3";
         var reply = new Dictionary<string, object>();
-        reply["DeviceList"] = new List<object> { Device(3, "Network"), Device(7, "USB"), Device(9, "USB") };
-        Check(AppleService.FirstUsbDevice(Plist.Read(Plist.Write(reply))) == 7, "First USB device chosen");
-        reply["DeviceList"] = new List<object> { Device(3, "Network") };
-        Check(AppleService.FirstUsbDevice(reply) == -1, "Wi-Fi devices ignored");
-        Check(AppleService.FirstUsbDevice(new Dictionary<string, object>()) == -1, "Empty device list");
+        reply["DeviceList"] = new List<object> { Device(3, "Network", "00008140-0002A4B6C8D0E1F3"),
+                                                 Device(7, "USB", "00008103-001234567890ABCD"),
+                                                 Device(9, "USB", "00008140-0002a4b6c8d0e1f3") };
+        Check(AppleService.FindDevice(Plist.Read(Plist.Write(reply)), phone) == 9, "Device chosen by serial number");
+        reply["DeviceList"] = new List<object> { Device(3, "Network", "00008140-0002A4B6C8D0E1F3"),
+                                                 Device(7, "USB", "00008103-001234567890ABCD") };
+        Check(AppleService.FindDevice(reply, phone) == -1, "Other devices and Wi-Fi ignored");
+        Check(AppleService.FindDevice(new Dictionary<string, object>(), phone) == -1, "Empty device list");
     }
 
     static void Main()

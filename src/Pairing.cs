@@ -57,6 +57,23 @@ namespace IPhoneUsb
             return true;
         }
 
+        // After this app suspended Apple's filters, the service cannot see the iPhone until they are restored
+        // and the device restarts.
+        static bool FiltersSuspended()
+        {
+            using (var root = Registry.LocalMachine.OpenSubKey(
+                       @"SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8&MI_01"))
+            {
+                if (root == null)
+                    return false;
+                foreach (string inst in root.GetSubKeyNames())
+                    using (var k = root.OpenSubKey(inst + @"\Device Parameters"))
+                        if (k != null && k.GetValue(SavedFilters) != null)
+                            return true;
+            }
+            return false;
+        }
+
         // Restore filters saved by this application.
         public static int RestoreFilters()
         {
@@ -171,17 +188,22 @@ namespace IPhoneUsb
         // Prefer Apple Mobile Device Service, which owns interface 1 while it runs: this leaves Apple's
         // drivers and the registry untouched. Otherwise use WinUSB on interface 1.
         // A missing Apple driver is reported only if DHCP also fails.
-        public static string Unlock(Action<string, string> show)
+        public static string Unlock(Target phone, Action<string, string> show)
         {
-            using (Stream service = AppleService.Connect(LockdownPort, 5000))
+            if (!FiltersSuspended())
             {
-                if (service != null)
+                using (Stream service = AppleService.Connect(UsbMode.SerialOf(phone.Id), LockdownPort, 10000))
                 {
-                    Log.Write("Pairing through Apple Mobile Device Service");
-                    Activate(service, show);
-                    return null;
+                    if (service != null)
+                    {
+                        Log.Write("Pairing through Apple Mobile Device Service");
+                        Activate(service, show);
+                        return null;
+                    }
                 }
             }
+            if (SessionStop.Stop)
+                throw new OperationCanceledException();
             string why;
             bool missing;
             string path = MuxPath(out why, out missing);
