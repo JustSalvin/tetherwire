@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -14,8 +16,8 @@ using System.Windows.Forms;
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 [assembly: System.Reflection.AssemblyTitle("Tetherwire")]
 [assembly: System.Reflection.AssemblyProduct("Tetherwire")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace Tetherwire
 {
@@ -93,9 +95,9 @@ namespace Tetherwire
     sealed class Tray : ApplicationContext
     {
         readonly NotifyIcon icon = new NotifyIcon();
-        readonly ContextMenuStrip menu = new ContextMenuStrip();
-        readonly ToolStripMenuItem status, detail, speed, toggle, driver, autostart;
-        readonly int speedWidth; // Fits any speed, so the menu keeps its width when numbers replace "..."
+        readonly TrayMenu menu;
+        readonly TrayMenu.Item status, detail, speed, toggle, driver, autostart, options, exit;
+        bool menuOpen;
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         readonly DeviceWindow ui = new DeviceWindow();
         readonly DeviceMonitor monitor;
@@ -113,63 +115,29 @@ namespace Tetherwire
             monitor = new DeviceMonitor(AskDriver, StateChanged);
             ui.DevicesChanged += monitor.DeviceChanged;
             ui.Sleeping += monitor.SetSleeping;
-            status = new ToolStripMenuItem("Starting") { Enabled = false };
-            status.Font = new Font(status.Font, FontStyle.Bold);
-            detail = new ToolStripMenuItem("") { Enabled = false };
-            speed = new ToolStripMenuItem("") { Enabled = false, Visible = false };
-            toggle = new ToolStripMenuItem("Disable", null, delegate {
+            status = new TrayMenu.Item { Text = "Starting", Enabled = false };
+            detail = new TrayMenu.Item { Enabled = false };
+            speed = new TrayMenu.Item { Enabled = false };
+            toggle = new TrayMenu.Item { Click = delegate {
                 monitor.SetEnabled(!monitor.Enabled);
                 Refresh();
-            });
-            driver = new ToolStripMenuItem("Install iPhone driver...", null,
-                                           delegate { monitor.RequestDriver(); });
-            autostart = new ToolStripMenuItem("Start at sign-in", null, delegate { ToggleAutostart(); });
-            var options = new ToolStripMenuItem("Options");
-            options.DropDownItems.AddRange(new ToolStripItem[] {
-                autostart, new ToolStripMenuItem("Open log", null, delegate { OpenLog(); }),
-                new ToolStripSeparator(),
-                new ToolStripMenuItem("Remove iPhone driver...", null, delegate { RemoveDriver(); })
-            });
-            menu.Items.AddRange(
-                new ToolStripItem[] { status, detail, speed, new ToolStripSeparator(), toggle, driver,
-                                      options, new ToolStripSeparator(),
-                                      new ToolStripMenuItem("Exit", null, delegate { Quit(); }) });
-            speed.Text = "Download 8888   Upload 8888 Mbit/s";
-            speed.Visible = true;
-            speedWidth = menu.GetPreferredSize(Size.Empty).Width;
-            speed.Visible = false;
-            options.DropDownOpening += delegate
-            {
-                autostart.Checked = Setup.AutostartEnabled();
-            };
-            menu.Opening += delegate
-            {
-                Refresh();
-            };
-            menu.Opened += delegate
-            {
-                tick.Enabled = monitor.Current != null;
-            };
-            menu.Closed += delegate
-            {
-                tick.Stop();
-                lastSession = null;
-            };
-            icon.ContextMenuStrip = menu;
+            } };
+            driver = new TrayMenu.Item { Text = "Install iPhone driver...", Click = delegate { monitor.RequestDriver(); } };
+            autostart = new TrayMenu.Item { Text = "Start at sign-in", Click = delegate { ToggleAutostart(); } };
+            options = new TrayMenu.Item { Text = "Options", Items = new[] {
+                autostart, new TrayMenu.Item { Text = "Open log", Click = delegate { OpenLog(); } },
+                TrayMenu.Item.Separator,
+                new TrayMenu.Item { Text = "Remove iPhone driver...", Click = delegate { RemoveDriver(); } }
+            } };
+            exit = new TrayMenu.Item { Text = "Exit", Click = delegate { Quit(); } };
+            menu = new TrayMenu(handle);
             icon.Icon = offline;
             icon.Text = App.Title;
             icon.Visible = true;
             icon.MouseClick += (s, e) =>
             {
-                if (e.Button == MouseButtons.Left)
-                {
-                    var show =
-                        typeof(NotifyIcon)
-                            .GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance |
-                                                              System.Reflection.BindingFlags.NonPublic);
-                    if (show != null)
-                        show.Invoke(icon, null);
-                }
+                if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
+                    ShowMenu();
             };
             tick.Interval = 1000;
             tick.Tick += delegate
@@ -239,19 +207,62 @@ namespace Tetherwire
             return v < 10 ? v.ToString("0.0") : v.ToString("0");
         }
 
+        void ShowMenu()
+        {
+            if (closing || menuOpen)
+                return;
+            menuOpen = true;
+            try
+            {
+                Refresh();
+                autostart.Checked = Setup.AutostartEnabled();
+                var items = new List<TrayMenu.Item> { status };
+                if (detail.Text.Length > 0)
+                    items.Add(detail);
+                if (monitor.Current != null)
+                    items.Add(speed);
+                items.Add(TrayMenu.Item.Separator);
+                items.Add(toggle);
+                if (monitor.NeedsDriver)
+                    items.Add(driver);
+                items.AddRange(new[] { options, TrayMenu.Item.Separator, exit });
+                tick.Enabled = monitor.Current != null;
+                menu.Show(items.ToArray());
+            }
+            finally
+            {
+                menuOpen = false;
+                tick.Stop();
+                lastSession = null;
+            }
+        }
+
+        // The open menu keeps its width, so every speed is padded to the width of the longest one.
+        static readonly int SpeedWidth = Measure("Download 8888   Upload 8888 Mbit/s");
+        static int Measure(string s)
+        {
+            return TextRenderer.MeasureText(s, SystemFonts.MenuFont).Width;
+        }
+
+        void ShowSpeed(string s)
+        {
+            var padded = new StringBuilder(s);
+            while (Measure(padded.ToString()) < SpeedWidth)
+                padded.Append(' ');
+            menu.SetText(speed, padded.ToString());
+        }
+
         void Refresh()
         {
             if (closing)
                 return;
             string s = monitor.State, d = monitor.Detail;
-            status.Text = s;
-            detail.Text = d;
-            detail.Visible = d.Length > 0;
+            menu.SetText(status, s);
+            menu.SetText(detail, d);
             toggle.Text = monitor.Enabled ? "Disable" : "Enable";
-            driver.Visible = monitor.NeedsDriver;
             var session = monitor.Current;
             bool on = session != null;
-            tick.Enabled = on && menu.Visible;
+            tick.Enabled = on && menuOpen;
             if (on)
             {
                 long rx = Volatile.Read(ref session.Received), tx = Volatile.Read(ref session.Sent),
@@ -260,12 +271,12 @@ namespace Tetherwire
                 if (session != lastSession || secs > 2.5)
                 {
                     lastSession = session;
-                    speed.Text = "Download ...   Upload ...";
+                    ShowSpeed("Download ...   Upload ...");
                 }
                 else if (secs > 0)
                 {
-                    speed.Text = "Download " + Mbps(rx - lastRx, secs) + "   Upload " +
-                                 Mbps(tx - lastTx, secs) + " Mbit/s";
+                    ShowSpeed("Download " + Mbps(rx - lastRx, secs) + "   Upload " + Mbps(tx - lastTx, secs) +
+                              " Mbit/s");
                 }
                 lastRx = rx;
                 lastTx = tx;
@@ -273,10 +284,6 @@ namespace Tetherwire
             }
             else
                 lastSession = null;
-            speed.Visible = on;
-            var min = on ? new Size(speedWidth, 0) : Size.Empty;
-            if (menu.MinimumSize != min)
-                menu.MinimumSize = min;
             Icon next = on ? online : monitor.NeedsDriver || s.StartsWith("Retrying") ? warning : offline;
             if (icon.Icon != next)
                 icon.Icon = next;
@@ -457,7 +464,6 @@ namespace Tetherwire
             {
                 Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
                 icon.Dispose();
-                menu.Dispose();
                 tick.Dispose();
                 ui.Dispose();
                 online.Dispose();
