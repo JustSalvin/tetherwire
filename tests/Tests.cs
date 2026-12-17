@@ -134,7 +134,7 @@ static class Tests
         var flows = new PacketFilter.FlowTable(100, 10);
         Check(!flows.Allow(1, true, 1, PacketFilter.Keep), "Unknown flow");
         Check(flows.Allow(1, false, 1, PacketFilter.Keep), "Open flow");
-        Check(flows.Allow(1, true, 1, PacketFilter.Reset), "Reset reply");
+        Check(flows.Allow(1, true, 1, PacketFilter.Reset), "Reset mark");
         Check(!flows.Allow(1, true, 11, PacketFilter.Keep), "Expired flow");
         Check(flows.Allow(1, false, 20, PacketFilter.FinOut) && flows.Allow(1, true, 50, PacketFilter.Keep),
               "Half-closed flow keeps its lifetime");
@@ -676,7 +676,13 @@ static class Tests
               "Fragmented echo reply");
         Check(accept(fragment(1, server, 185, 8)) == 0, "Fragment of another datagram");
         Check(accept(fragment(1, other, 185, 7)) == 0, "Fragment from another peer");
-        Check(accept(fragment(1, server, 1, 7)) == 0, "Fragment overlapping the first one's header");
+        Check(accept(fragment(1, server, 1, 7)) == 0 && accept(fragment(1, server, 7, 7)) == 0,
+              "Fragment overlapping the first one's header");
+        Check(accept(fragment(1, server, 8, 7)) == 548, "Fragment after the first 64 bytes");
+        var gre = Ip4(47, local, server, 185, 548);
+        var udpOut = Ip4(17, local, server, 185, 548);
+        Check(filter.Accept(gre, 0, gre.Length, false) == 0 && filter.Accept(udpOut, 0, udpOut.Length, false) == 548,
+              "Outgoing later fragments only of allowed protocols");
 
         // A UDP reply from another peer on an active local port.
         var request = Ip4(17, local, server, 0, 28);
@@ -696,6 +702,27 @@ static class Tests
         segment[20] = 1; segment[21] = 187; segment[22] = 0x13; segment[23] = 0x89; segment[32] = 0x50;
         segment[33] = 0x10; // ACK
         Check(accept(segment) == 1500 && accept(fragment(6, server, 185, 10)) == 548, "Fragmented TCP segment");
+
+        // ICMP errors from a router on a private hop, quoting the start of a packet this PC sent.
+        Func<byte[], byte[], byte[]> error = (from, quoted) =>
+        {
+            var e = Ip4(1, from, local, 0, 56);
+            e[20] = 3; // Destination unreachable
+            Array.Copy(quoted, 0, e, 28, 28);
+            return e;
+        };
+        byte[] router = { 192, 168, 1, 1 };
+        Check(accept(error(router, syn)) == 56, "ICMP error for a known flow");
+        var unknown = (byte[])syn.Clone();
+        unknown[21] = 0x8a; // Port 5002
+        Check(accept(error(router, unknown)) == 0, "ICMP error for an unknown flow");
+        var foreign = (byte[])syn.Clone();
+        foreign[12] = 10; // Not this PC
+        Check(accept(error(router, foreign)) == 0, "ICMP error quoting another source");
+        var cut = Ip4(1, router, local, 0, 40); // The quote ends inside the inner IP header
+        cut[20] = 3;
+        Array.Copy(syn, 0, cut, 28, 12);
+        Check(accept(cut) == 0, "ICMP error with a truncated inner packet");
     }
 
     static void ZeroLengthPackets()
@@ -809,11 +836,13 @@ static class Tests
         Directory.CreateDirectory(target);
         try
         {
-            var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"")
+            using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"")
                                        { UseShellExecute = false, CreateNoWindow = true,
-                                         RedirectStandardOutput = true });
-            mklink.StandardOutput.ReadToEnd();
-            mklink.WaitForExit();
+                                         RedirectStandardOutput = true }))
+            {
+                mklink.StandardOutput.ReadToEnd();
+                mklink.WaitForExit();
+            }
             Check(Directory.Exists(link), "Junction created for the test");
             Check(Throws(() => Setup.PrepareFolder(link)), "Junction refused as data folder");
         }
@@ -821,6 +850,31 @@ static class Tests
         {
             if (Directory.Exists(link))
                 Directory.Delete(link); // Removes the junction only
+            Directory.Delete(root, true);
+        }
+    }
+
+    // Installed files are written whole: new, replaced, or left alone when identical.
+    static void WholeWrites()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "Tetherwire-tests-" + Guid.NewGuid().ToString("N"));
+        string file = Path.Combine(root, "file.bin");
+        Directory.CreateDirectory(root);
+        try
+        {
+            Setup.WriteIfDifferent(file, new byte[] { 1, 2, 3 });
+            Check(Bytes.Same(File.ReadAllBytes(file), 0, new byte[] { 1, 2, 3 }), "New file written");
+            var written = File.GetLastWriteTimeUtc(file);
+            File.SetLastWriteTimeUtc(file, written.AddHours(-1));
+            Setup.WriteIfDifferent(file, new byte[] { 1, 2, 3 });
+            Check(File.GetLastWriteTimeUtc(file) == written.AddHours(-1), "Identical file left alone");
+            Setup.WriteIfDifferent(file, new byte[] { 4, 5 });
+            byte[] now = File.ReadAllBytes(file);
+            Check(now.Length == 2 && now[0] == 4 && now[1] == 5, "Different file replaced");
+            Check(Directory.GetFiles(root).Length == 1, "No temporary file left");
+        }
+        finally
+        {
             Directory.Delete(root, true);
         }
     }
@@ -846,6 +900,7 @@ static class Tests
         Fragments();
         PropertyListDepth();
         DataFolderLinks();
+        WholeWrites();
         using (var key = new RSACng(2048))
         using (var other = new RSACng(2048))
         using (var saved = Certificate(key))

@@ -59,19 +59,16 @@ namespace Tetherwire
                 return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
         }
 
-        static void WriteIfDifferent(string path, byte[] data)
+        internal static void WriteIfDifferent(string path, byte[] data)
         {
             if (File.Exists(path))
             {
                 var attr = File.GetAttributes(path);
                 if ((attr & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Unsafe path: " + path);
-                using (var current = File.OpenRead(path))
-                using (var next = new MemoryStream(data, false))
-                {
-                    if (current.Length == data.Length && Sha256(current) == Sha256(next))
-                        return;
-                }
+                byte[] current = File.ReadAllBytes(path);
+                if (current.Length == data.Length && Bytes.Same(current, 0, data))
+                    return;
             }
             // Whole or not at all: the sign-in task must not start a truncated copy after a power loss.
             string tmp = path + ".tmp";
@@ -89,7 +86,14 @@ namespace Tetherwire
             }
             finally
             {
-                File.Delete(tmp);
+                try
+                {
+                    File.Delete(tmp); // Already gone after a success
+                }
+                catch (Exception e) // Not to hide the error of the write
+                {
+                    Log.Write("Could not delete " + tmp + ": " + Log.Describe(e));
+                }
             }
         }
 
@@ -204,19 +208,8 @@ namespace Tetherwire
                 expectedHash = Sha256(embedded);
             var report = new StringBuilder();
             bool removed = true, reboot = false; // removed: the certificates are no longer needed
-            string[] published;
-            try
-            {
-                published = Directory.GetFiles(
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "oem*.inf");
-            }
-            catch (Exception e) // Still restore the USB settings below
-            {
-                published = new string[0];
-                removed = false;
-                report.AppendLine("Could not list the installed drivers: " + Log.Describe(e));
-            }
-            foreach (string path in published)
+            foreach (string path in Directory.GetFiles(
+                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "oem*.inf"))
             {
                 try
                 {
@@ -257,7 +250,11 @@ namespace Tetherwire
                 report.AppendLine("No " + App.Title + " driver found.");
             if (reboot)
                 report.AppendLine("Restart Windows to finish removing the driver.");
-            FinishRemoval(removed, report);
+            if (removed) // The certificates and the files the driver was installed from are no longer needed
+            {
+                RemoveOwnedCertificates(new[] { StoreName.Root, StoreName.TrustedPublisher }, report);
+                DeleteDriverFiles(report);
+            }
             Log.Write("Driver removal: " + report.ToString().Replace(Environment.NewLine, " "));
             return report.ToString();
         }
@@ -285,18 +282,18 @@ namespace Tetherwire
             }
         }
 
-        static void FinishRemoval(bool removed, StringBuilder report)
+        // Only the extracted package: a marker of a certificate that could not be removed stays for a later removal.
+        static void DeleteDriverFiles(StringBuilder report)
         {
-            if (removed)
-                RemoveOwnedCertificates(new[] { StoreName.Root, StoreName.TrustedPublisher }, report);
             try
             {
-                if (UsbMode.Reset() > 0)
-                    report.AppendLine("Restored saved iPhone USB settings.");
+                string dir = Path.Combine(Folder, "driver");
+                foreach (string f in DriverFiles)
+                    File.Delete(Path.Combine(dir, f.Replace('/', '\\')));
             }
             catch (Exception e)
             {
-                report.AppendLine("Could not restore the saved iPhone USB settings: " + Log.Describe(e));
+                report.AppendLine("Could not delete the driver files: " + Log.Describe(e));
             }
         }
 

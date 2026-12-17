@@ -20,6 +20,7 @@ namespace Tetherwire
         volatile Target missingDriver; // The network interface while it does not use libusbK
         volatile string driverRequested; // The interface the user agreed to install the driver for
         bool modeTried, fresh; // fresh: Disable asked to restore USB settings and forget the connection state
+        bool restarted; // Ensure changed the USB configuration and the outcome is not reported yet
         string replug, replugStatus; // The interface that needs a reconnection, after a trust request failed
         int errors; // Failures in a row, for the retry delay
         long missingSince; // Since when Windows is expected to add what awaited names
@@ -143,6 +144,7 @@ namespace Tetherwire
         void Forget()
         {
             modeTried = false;
+            restarted = false;
             missingSince = 0;
             replug = null;
             driverRequested = null;
@@ -166,7 +168,9 @@ namespace Tetherwire
         {
             try
             {
-                UsbMode.Reset();
+                int n = UsbMode.Reset();
+                if (n > 0)
+                    Log.Write("Restored " + n + " USB settings");
                 return "";
             }
             catch (Exception e)
@@ -177,15 +181,12 @@ namespace Tetherwire
         }
 
         // States the tray reacts to.
-        public const string Waiting = "Waiting for iPhone", Connected = "Connected", Retrying = "Retrying in ",
+        public const string Waiting = "Waiting for iPhone", Retrying = "Retrying in ",
                             TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
                             TurnOnHotspot = "Turn on Personal Hotspot", DriverRequired = "Driver required";
-        internal const string Declined = "Trust request declined", NoAnswer = "No answer to the trust request",
-                              Reconnect = "Reconnect your iPhone";
-        const string Enabling = "Enabling USB tethering", Connecting = "Connecting to iPhone",
+        const string Connected = "Connected", Enabling = "Enabling USB tethering", Connecting = "Connecting to iPhone",
                      Unavailable = "iPhone connected, hotspot unavailable",
                      UnavailableDetail = "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.";
-        internal const string Replug = "Disconnect and reconnect your iPhone to try again.";
 
         void Show(string s, string d)
         {
@@ -219,16 +220,7 @@ namespace Tetherwire
         {
             // Undo USB settings left by a run that did not exit cleanly. They apply at the next cable
             // connection, and Ensure saves and changes them again if the iPhone still needs it.
-            try
-            {
-                int n = UsbMode.Reset();
-                if (n > 0)
-                    Log.Write("Restored " + n + " USB settings left by a previous run");
-            }
-            catch (Exception e)
-            {
-                Log.Write("USB restore failed: " + Log.Describe(e));
-            }
+            RestoreUsb();
             while (true)
             {
                 int rev;
@@ -288,6 +280,8 @@ namespace Tetherwire
                     watchDevices = true;
                     bool present;
                     t = Target.Find(out present);
+                    if (t != null)
+                        restarted = false;
                     if (t == null ? !present : t.Service.Length > 0) // Not waiting for an interface or driver
                         missingSince = 0;
                     if (t == null)
@@ -334,11 +328,12 @@ namespace Tetherwire
                             case UsbMode.Result.Applied:
                                 Show(Enabling,
                                      "The USB connection is restarting. Wait a few seconds.");
+                                restarted = true;
                                 missingSince = 0; // The interfaces after the restart get their own wait
                                 delay = 4;
                                 break;
                             case UsbMode.Result.Replug:
-                                Show(Reconnect,
+                                Show(ReconnectRequired.Reconnect,
                                      "USB networking is ready. Unplug the cable and reconnect it.");
                                 break;
                             case UsbMode.Result.NoNetworkMode:
@@ -350,8 +345,9 @@ namespace Tetherwire
                                 break;
                             }
                         }
-                        else if (State == Enabling)
+                        else if (restarted) // Still missing after the restart and its wait
                         {
+                            restarted = false;
                             Show(Unavailable, UnavailableDetail);
                         }
                         else
@@ -402,7 +398,7 @@ namespace Tetherwire
                         driverRequested = null; // Windows may have bound the driver itself
                         if (replug == t.Id)
                         {
-                            Show(replugStatus, Replug);
+                            Show(replugStatus, ReconnectRequired.Replug);
                             delay = 30;
                         }
                         else
@@ -485,7 +481,7 @@ namespace Tetherwire
                             else if (e is ReconnectRequired)
                             {
                                 delay = 30;
-                                Show(((ReconnectRequired)e).Status, Replug);
+                                Show(((ReconnectRequired)e).Status, ReconnectRequired.Replug);
                             }
                             else if (e is HotspotOff)
                             {

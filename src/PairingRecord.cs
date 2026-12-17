@@ -31,7 +31,7 @@ namespace Tetherwire
 
         static readonly X500DistinguishedName Empty = new X500DistinguishedName(new byte[] { 0x30, 0 });
         public string Udid, HostId, Buid;
-        public byte[] Root, Host, Device;
+        public byte[] Root, Host, Device; // Root and Host are sent when pairing; the iPhone keeps them
         byte[] identity; // Host PFX protected with machine-scoped DPAPI.
 
         // iPhone identifiers are hexadecimal, with a dash in recent models. It becomes a file name.
@@ -49,6 +49,7 @@ namespace Tetherwire
         {
             return Path.Combine(Folder, udid + ".plist");
         }
+        public string Location { get { return PathOf(Udid); } }
 
         public static PairingRecord Load(string udid)
         {
@@ -64,14 +65,12 @@ namespace Tetherwire
                 var d = Plist.Read(data);
                 r.HostId = (string)d["HostID"];
                 r.Buid = (string)d["SystemBUID"];
-                r.Root = (byte[])d["RootCertificate"];
-                r.Host = (byte[])d["HostCertificate"];
                 r.Device = (byte[])d["DeviceCertificate"];
                 r.identity = (byte[])d["HostIdentity"];
                 // A host key this PC can no longer decrypt makes the record useless: pair again.
                 byte[] key = ProtectedData.Unprotect(r.identity, null, DataProtectionScope.LocalMachine);
                 Array.Clear(key, 0, key.Length);
-                new X509Certificate2(r.Device).Reset(); // So does a damaged certificate
+                new X509Certificate2(r.Device).Dispose(); // So does a damaged certificate
                 return r;
             }
             catch (Exception e)
@@ -92,11 +91,8 @@ namespace Tetherwire
         public void Save()
         {
             var d = new Dictionary<string, object>();
-            d["UDID"] = Udid;
             d["HostID"] = HostId;
             d["SystemBUID"] = Buid;
-            d["RootCertificate"] = Root;
-            d["HostCertificate"] = Host;
             d["DeviceCertificate"] = Device;
             d["HostIdentity"] = identity;
             Setup.PrepareDataFolder("pairing", false);
@@ -109,12 +105,9 @@ namespace Tetherwire
                     f.Write(data, 0, data.Length);
                     f.Flush(true); // On disk before it replaces the record
                 }
-                Restrict(tmp);
+                // The folder is for administrators only; Load restricted an existing record already.
                 if (File.Exists(path))
-                {
-                    Restrict(path); // Replacing keeps the old file's permissions
                     File.Replace(tmp, path, null);
-                }
                 else
                     File.Move(tmp, path);
             }

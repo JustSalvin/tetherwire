@@ -221,11 +221,11 @@ namespace Tetherwire
                 else if (err == "PasswordProtected")
                     show(DeviceMonitor.Unlock, "Unlock your iPhone to see the trust request.");
                 else if (err == "UserDeniedPairing")
-                    throw new ReconnectRequired(DeviceMonitor.Declined);
+                    throw new ReconnectRequired(ReconnectRequired.Declined);
                 else
                     throw new IOException("The iPhone rejected pairing: " + err);
                 if (patience.Passed) // Asking again would show a new request to a user who is not there
-                    throw new ReconnectRequired(DeviceMonitor.NoAnswer);
+                    throw new ReconnectRequired(ReconnectRequired.NoAnswer);
                 if (SessionStop.WaitForStop(2000))
                     throw new OperationCanceledException();
             }
@@ -264,15 +264,12 @@ namespace Tetherwire
                     tls.AuthenticateAsClient("iPhone", new X509CertificateCollection { cert }, SslProtocols.Tls12,
                                              false);
                 }
-                catch (AuthenticationException e)
+                catch (Exception e) // SslStream wraps what Bounded throws
                 {
+                    // The key stays pinned: trusting a new one takes the user deleting the record.
                     if (mismatch)
                         throw new IOException("The iPhone's key does not match the one saved when it trusted this " +
-                                              "PC.", e);
-                    throw;
-                }
-                catch (IOException e) // SslStream wraps what Bounded throws
-                {
+                                              "PC. To trust it again, delete " + rec.Location + ".", e);
                     if (e.InnerException is OperationCanceledException)
                         throw new OperationCanceledException();
                     if (e.InnerException is TimeoutException)
@@ -302,11 +299,15 @@ namespace Tetherwire
         }
     }
 
-    // The trust request was declined or not answered: a new one waits until the iPhone is reconnected.
+    // A new attempt waits until the iPhone is reconnected: the trust request was declined or not answered, or
+    // Windows deferred a restart of the pairing interface.
     sealed class ReconnectRequired : IOException
     {
+        internal const string Declined = "Trust request declined", NoAnswer = "No answer to the trust request",
+                              Reconnect = "Reconnect your iPhone",
+                              Replug = "Disconnect and reconnect your iPhone to try again.";
         public readonly string Status;
-        public ReconnectRequired(string status) : base(DeviceMonitor.Replug)
+        public ReconnectRequired(string status) : base(Replug)
         {
             Status = status;
         }

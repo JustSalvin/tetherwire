@@ -13,8 +13,8 @@ namespace Tetherwire
                            localPorts = new FlowTable(180000, 180000), echo = new FlowTable(30000, 30000),
                            fragments = new FlowTable(30000, 30000);
         const int Capacity = 65536;
-        // Marks: a TCP reset closes a flow; so do FINs in both directions, since after one FIN the other side
-        // may still send. A new outbound SYN reopens it.
+        // Marks: a TCP reset sent by this PC closes a flow; so do FINs in both directions, since after one FIN the
+        // other side may still send. A new outbound SYN reopens it.
         internal const int Keep = 0, Reset = 1, FinOut = 2, FinIn = 4, Reopen = 8;
         internal sealed class FlowTable
         {
@@ -192,14 +192,16 @@ namespace Tetherwire
             {
                 // Later fragments have no ports: on input, accept those of a datagram whose first fragment passed.
                 // One that arrives before its first fragment is lost; one inside the first 64 bytes could
-                // overwrite the header that passed.
-                if (!Public(b, peerAt) || input && (frag & 0x1fff) < 8)
+                // overwrite the header that passed. On output only the protocols allowed below go out.
+                if (!Public(b, peerAt) || proto != 1 && proto != 6 && proto != 17 ||
+                    input && (frag & 0x1fff) < 8)
                     return 0;
                 if (!input)
                     return len;
                 lock (gate)
                     return fragments.Allow(Datagram(b, p), true, Environment.TickCount, Keep) ? len : 0;
             }
+            // Before the Public check: routers on private hops send these errors too.
             if (proto == 1 && input && body >= 8 && (b[tp] == 3 || b[tp] == 11 || b[tp] == 12))
             {
                 int inner = tp + 8;

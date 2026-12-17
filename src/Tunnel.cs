@@ -81,11 +81,12 @@ namespace Tetherwire
         public uint Index { get; private set; }
         public ulong Luid { get { return Index != 0 ? row.Luid : 0; } }
 
-        public static void CheckLayout()
+        public static void CheckWindows()
         {
             Row initial;
             InitializeUnicastIpAddressEntry(out initial);
-            // Version 2004 (build 19041) added SetInterfaceDnsSettings.
+            // Version 2004 (build 19041) added SetInterfaceDnsSettings. OSVersion reports the real build because
+            // Tetherwire.manifest declares Windows 10 support.
             if (IntPtr.Size != 8 || Environment.OSVersion.Version.Build < 19041 || initial.Prefix != 255 ||
                 initial.Valid != uint.MaxValue || initial.Preferred != uint.MaxValue)
                 throw new IOException("Windows 10 (version 2004 or later) or 11, x64, is required.");
@@ -171,7 +172,7 @@ namespace Tetherwire
             row.Ip = BitConverter.ToUInt32(lease.Ip, 0);
             row.Prefix = 28;
             // The address lives as long as the lease, which may have aged while Windows installed the adapter.
-            int left = Renewal.Duration(lease.Seconds) - 5 - (int)lease.Age;
+            int left = lease.Left;
             if (left < 15)
                 throw new IOException("The DHCP lease expired while the adapter was prepared. Reconnecting.");
             row.Valid = row.Preferred = (uint)left;

@@ -165,6 +165,13 @@ namespace Tetherwire
         // Lease times count from when the request was sent (RFC 2131 4.4.5), like renewals.
         public long Granted = Stopwatch.GetTimestamp();
         public long Age { get { return (Stopwatch.GetTimestamp() - Granted) / Stopwatch.Frequency; } }
+        // Seconds the address may still be used: a lease is capped to a day and ends a little early.
+        public int Left { get { return Life(Seconds) - Margin - (int)Age; } }
+        internal const int Margin = 5;
+        internal static int Life(uint seconds)
+        {
+            return (int)Math.Min(seconds, 86400U);
+        }
         public bool RouterConfirmed;
         public string Address { get { return new IPAddress(Ip).ToString(); } }
 
@@ -420,7 +427,7 @@ namespace Tetherwire
         }
     }
 
-    // Renew leases on the outbound queue. Only the receive loop reads the endpoint.
+    // Renew the lease: Input runs on the receive thread, Tick on the control thread.
     sealed class Renewal
     {
         readonly Lease a;
@@ -434,18 +441,14 @@ namespace Tetherwire
             Schedule(0, lease.Seconds);
         }
 
-        internal static int Duration(uint seconds)
-        {
-            return (int)Math.Min(seconds, 86400U);
-        }
         void Schedule(long start, uint raw)
         {
-            int life = Duration(raw);
+            int life = Lease.Life(raw);
             if (life < 60)
                 throw new IOException("DHCP lease too short.");
             renew = start + life / 2;
             rebind = start + life * 7 / 8;
-            stop = start + life - 5;
+            stop = start + life - Lease.Margin;
             next = renew;
         }
 

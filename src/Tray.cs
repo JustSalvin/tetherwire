@@ -61,7 +61,7 @@ namespace Tetherwire
                     }
                     Setup.HoldImage();
                     Setup.UpdateAutostartCopy();
-                    Tunnel.CheckLayout();
+                    Tunnel.CheckWindows();
                     using (var tray = new Tray())
                     {
                         try
@@ -379,7 +379,7 @@ namespace Tetherwire
             }
         }
 
-        // Keep the driver prompt visible above other windows.
+        // Keep driver messages visible above other windows: they can come minutes after the click.
         static DialogResult OnTop(string text, MessageBoxButtons buttons, MessageBoxIcon kind,
                                   MessageBoxDefaultButton button)
         {
@@ -434,11 +434,10 @@ namespace Tetherwire
             {
                 bool reboot = Setup.InstallDriver();
                 ui.BeginInvoke(new Action(delegate {
-                    MessageBox.Show(
-                        reboot
-                            ? "Driver installed. Restart Windows to finish."
-                            : "Driver installed. Reconnect your iPhone if it does not connect automatically.",
-                        App.Title);
+                    OnTop(reboot
+                              ? "Driver installed. Restart Windows to finish."
+                              : "Driver installed. Reconnect your iPhone if it does not connect automatically.",
+                          MessageBoxButtons.OK, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1);
                 }));
                 return true;
             }
@@ -447,8 +446,8 @@ namespace Tetherwire
                 string msg = Log.Describe(e);
                 Log.Write("Driver installation failed: " + msg);
                 ui.BeginInvoke(new Action(delegate {
-                    MessageBox.Show("Driver installation failed.\n\n" + msg, App.Title, MessageBoxButtons.OK,
-                                    MessageBoxIcon.Error);
+                    OnTop("Driver installation failed.\n\n" + msg, MessageBoxButtons.OK, MessageBoxIcon.Error,
+                          MessageBoxDefaultButton.Button1);
                 }));
                 return false;
             }

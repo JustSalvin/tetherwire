@@ -369,9 +369,7 @@ namespace Tetherwire
         public bool Active;
         public Transfer(int size)
         {
-            if (IntPtr.Size != 8)
-                throw new PlatformNotSupportedException("64-bit Windows required.");
-            Data = new byte[size];
+            Data = new byte[size]; // The OVERLAPPED layout below is x64's, checked at start (Tunnel.CheckWindows)
             signal = new ManualResetEvent(false);
             try
             {

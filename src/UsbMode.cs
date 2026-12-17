@@ -13,7 +13,7 @@ namespace Tetherwire
     {
         const string ValueName = "OriginalConfigurationValue";
         static readonly string[] AppleLower = { "AppleLowerFilter" }, AppleUpper = { "AppleKmdfFilter", "WUDFRd" };
-        const string SavedFilters = App.Title + "LowerFilters",
+        const string SavedLowerFilters = App.Title + "LowerFilters",
                      SavedUpperFilters = App.Title + "UpperFilters", SavedValue = App.Title + "ConfigurationValue";
         static readonly Guid HubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");
 
@@ -226,7 +226,7 @@ namespace Tetherwire
                 CheckOpen();
                 if (SessionStop.Stop)
                     throw new OperationCanceledException(); // Disabled while the descriptors were read
-                changed = SuspendFilters(parent, "LowerFilters", SavedFilters, AppleLower);
+                changed = SuspendFilters(parent, "LowerFilters", SavedLowerFilters, AppleLower);
                 using (var k = Registry.LocalMachine.CreateSubKey(key))
                 {
                     object old = k.GetValue(ValueName);
@@ -279,7 +279,7 @@ namespace Tetherwire
                 // Until restarted, the interface still runs Apple's filters, and the next attempt finds them
                 // already removed: wait for the reconnection.
                 if (!Restart(id))
-                    throw new ReconnectRequired(DeviceMonitor.Reconnect);
+                    throw new ReconnectRequired(ReconnectRequired.Reconnect);
                 Log.Write("Restarted pairing interface");
                 return true;
             }
@@ -305,7 +305,6 @@ namespace Tetherwire
                 var filters = dev.GetValue(list) as string[];
                 if (filters == null || !Array.Exists(filters, f => Same(f, remove[0])))
                     return false;
-                CheckOpen();
                 var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
                 using (var p = dev.CreateSubKey("Device Parameters"))
                 {
@@ -379,7 +378,7 @@ namespace Tetherwire
                 const string device = Devices.EnumKey + Devices.PhoneId;
                 RegistryKey hive = Registry.LocalMachine;
                 int n = Restore(hive, device, RestoreConfiguration, failures) +
-                        Restore(hive, device, Saved("LowerFilters", SavedFilters, AppleLower), failures) +
+                        Restore(hive, device, Saved("LowerFilters", SavedLowerFilters, AppleLower), failures) +
                         Restore(hive, Devices.EnumKey + Devices.PairingId, Saved("UpperFilters", SavedUpperFilters, AppleUpper),
                                 failures);
                 if (failures.Count > 0)

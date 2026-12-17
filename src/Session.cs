@@ -193,8 +193,7 @@ namespace Tetherwire
             }
             finally
             {
-                Interlocked.CompareExchange(ref failure, new OperationCanceledException(), null);
-                SessionStop.Stop = true;
+                Fail(new OperationCanceledException()); // Ends the other threads, without masking a failure
                 foreach (var thread in threads)
                     thread.Join();
                 if (cancel != null)
@@ -223,12 +222,13 @@ namespace Tetherwire
             SessionStop.Stop = true;
         }
 
-        // Forward packets from Wintun to the phone.
         void WriteFrame(byte[] frame, int size)
         {
             Send(frame, size);
             Volatile.Write(ref Sent, Sent + size - 14);
         }
+
+        // Forward packets from Wintun to the phone.
         void Outbound()
         {
             byte[] tmp = Frames.Ethernet(lease, Frames.Mtu);

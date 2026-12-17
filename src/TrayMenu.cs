@@ -23,13 +23,6 @@ namespace Tetherwire
         [StructLayout(LayoutKind.Sequential)]
         struct Point { public int X, Y; }
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        struct OsVersion
-        {
-            public int Size, Major, Minor, Build, Platform;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string ServicePack;
-        }
-
         delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr data);
         delegate int SetPreferredAppMode(int mode);
         delegate void FlushMenuThemes();
@@ -56,7 +49,6 @@ namespace Tetherwire
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
         [DllImport("kernel32.dll")] static extern IntPtr GetProcAddress(IntPtr module, IntPtr ordinal);
-        [DllImport("ntdll.dll")] static extern int RtlGetVersion(ref OsVersion version);
 
         const uint Grayed = 0x1, Checked = 0x8, Popup = 0x10, Separator = 0x800;
         const uint RightButton = 0x2, RightAlign = 0x8, BottomAlign = 0x20, ReturnCommand = 0x100;
@@ -153,7 +145,8 @@ namespace Tetherwire
         }
 
         // Windows draws menus dark only for apps that opt in, through uxtheme functions it exports by ordinal
-        // (as Explorer and other tray apps do) since Windows 10 1903. Without them the menu stays light.
+        // (as Explorer and other tray apps do) since Windows 10 1903, older than the version this app requires.
+        // Without them the menu stays light.
         void Theme()
         {
             if (!themeLoaded)
@@ -161,10 +154,8 @@ namespace Tetherwire
                 themeLoaded = true;
                 try
                 {
-                    var v = new OsVersion { Size = Marshal.SizeOf(typeof(OsVersion)) };
-                    IntPtr ux;
-                    if (RtlGetVersion(ref v) == 0 && v.Build >= 18362 &&
-                        (ux = LoadLibraryExW("uxtheme.dll", IntPtr.Zero, 0x800)) != IntPtr.Zero)
+                    IntPtr ux = LoadLibraryExW("uxtheme.dll", IntPtr.Zero, 0x800);
+                    if (ux != IntPtr.Zero)
                     {
                         IntPtr allow = GetProcAddress(ux, new IntPtr(133)), mode = GetProcAddress(ux, new IntPtr(135)),
                                menus = GetProcAddress(ux, new IntPtr(136));

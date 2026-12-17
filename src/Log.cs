@@ -14,6 +14,7 @@ namespace Tetherwire
         public static readonly string Path = System.IO.Path.Combine(Setup.Folder, "logs", App.Title + ".log");
         static int folder; // 0 not prepared yet, 1 ready, -1 being prepared
         static int failedAt = Environment.TickCount - 60000; // The last failure to prepare it
+        static int rotateFailedAt = Environment.TickCount - 60000; // The last failure to rotate the log
 
         public static bool Ready { get { lock (gate) return folder > 0; } }
         public static void Write(string text)
@@ -42,7 +43,8 @@ namespace Tetherwire
                     if (folder <= 0)
                         return;
                     var info = new FileInfo(Path);
-                    if (info.Exists && info.Length > 1000000)
+                    if (info.Exists && info.Length > 1000000 &&
+                        unchecked(Environment.TickCount - rotateFailedAt) >= 60000) // Retry each minute
                     {
                         try
                         {
@@ -53,6 +55,7 @@ namespace Tetherwire
                         }
                         catch (Exception) // Another program has a file open: keep appending meanwhile
                         {
+                            rotateFailedAt = Environment.TickCount;
                         }
                     }
                     File.AppendAllText(Path,
