@@ -19,7 +19,7 @@ namespace Tetherwire
         volatile Session current;
         volatile string state = "Starting", detail = "";
         volatile bool needsDriver;
-        bool modeTried, denied;
+        bool modeTried, denied, settled;
         int revision;
         long onlineSince;
         public bool Enabled { get { return enabled; } }
@@ -211,6 +211,8 @@ namespace Tetherwire
                     watchDevices = true;
                     bool present;
                     t = Target.Find(out present);
+                    if (t != null || !present)
+                        settled = false;
                     if (t == null)
                     {
                         needsDriver = false;
@@ -220,10 +222,18 @@ namespace Tetherwire
                             modeTried = false;
                             denied = false;
                             Show("Waiting for iPhone",
-                                 "Connect your iPhone by USB and turn on Personal Hotspot.");
+                                 "Connect your iPhone by USB, unlock it and turn on Personal Hotspot.");
                             // WM_DEVICECHANGE wakes the worker. Poll occasionally in case a notification was
                             // missed.
                             delay = 30;
+                        }
+                        else if (!settled)
+                        {
+                            // Windows adds the iPhone's interfaces one by one: give the network interface a few
+                            // seconds before changing USB settings or telling the user to reconnect.
+                            settled = true;
+                            Show("Connecting to iPhone", "Waiting for its USB network interface.");
+                            delay = 3;
                         }
                         else if (!modeTried)
                         {
