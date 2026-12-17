@@ -280,8 +280,11 @@ namespace Tetherwire
                     watchDevices = true;
                     bool present;
                     t = Target.Find(out present);
-                    if (t != null)
+                    if (t != null) // The interface is back: if it goes away again, look at the USB mode afresh
+                    {
                         restarted = false;
+                        modeTried = false;
+                    }
                     if (t == null ? !present : t.Service.Length > 0) // Not waiting for an interface or driver
                         missingSince = 0;
                     if (t == null)

@@ -1,6 +1,13 @@
 @echo off
 setlocal
-cd /d "%~dp0" || exit /b 1
+rem pushd also works from a UNC path, such as a WSL checkout, by mapping a drive letter.
+pushd "%~dp0" || exit /b 1
+call :run %*
+set "rc=%errorlevel%"
+popd
+exit /b %rc%
+
+:run
 set "CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" (
     echo Install .NET Framework 4.8 on Windows x64.

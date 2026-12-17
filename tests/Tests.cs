@@ -207,6 +207,7 @@ static class Tests
             var waited = System.Diagnostics.Stopwatch.StartNew();
             while ((receiver.ThreadState & ThreadState.WaitSleepJoin) == 0 && waited.ElapsedMilliseconds < 2000)
                 Thread.Sleep(1);
+            Check((receiver.ThreadState & ThreadState.WaitSleepJoin) != 0, "Race: reply waits for the filter lock");
             int tick = Environment.TickCount;
             while (Environment.TickCount == tick)
                 Thread.Sleep(1);

@@ -171,6 +171,7 @@ namespace Tetherwire
         public static bool InstallDriver()
         {
             string dir = Path.Combine(Folder, "driver");
+            PrepareFolder(Folder); // Each level, so no junction redirects the files
             PrepareFolder(dir);
             PrepareFolder(Path.Combine(dir, "amd64"));
             foreach (string f in DriverFiles)

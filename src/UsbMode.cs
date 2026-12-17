@@ -187,11 +187,17 @@ namespace Tetherwire
                         // Windows accepts the change but defers it when a program holds the device open.
                         var install = new byte[InstallParamsSize];
                         BitConverter.GetBytes(InstallParamsSize).CopyTo(install, 0);
-                        if (!SetupDiGetDeviceInstallParamsW(set, ref d, install) ||
-                            (BitConverter.ToInt32(install, 4) & 0x180) == 0) // DI_NEEDRESTART, DI_NEEDREBOOT
+                        if (!SetupDiGetDeviceInstallParamsW(set, ref d, install))
+                        {
+                            // Not known to have restarted: the caller asks for a reconnection.
+                            Log.Error("Reading the restart state of " + Devices.Kind(id), Marshal.GetLastWin32Error());
+                            return false;
+                        }
+                        int flags = BitConverter.ToInt32(install, 4);
+                        if ((flags & 0x180) == 0) // DI_NEEDRESTART, DI_NEEDREBOOT
                             return true;
                         Log.Write("Restarting " + Devices.Kind(id) + ": Windows applies the change at the next " +
-                                  ((BitConverter.ToInt32(install, 4) & 0x100) != 0 ? "restart" : "connection"));
+                                  ((flags & 0x100) != 0 ? "restart" : "connection"));
                         return false;
                     }
                     err = Marshal.GetLastWin32Error(); // Before the cleanup changes it
