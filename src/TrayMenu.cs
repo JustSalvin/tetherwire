@@ -30,7 +30,7 @@ namespace Tetherwire
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string ServicePack;
         }
 
-        delegate bool WindowProc(IntPtr hwnd, IntPtr data);
+        delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr data);
         delegate int SetPreferredAppMode(int mode);
         delegate void FlushMenuThemes();
         [return: MarshalAs(UnmanagedType.I1)]
@@ -48,7 +48,7 @@ namespace Tetherwire
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-        [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, WindowProc proc, IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, EnumWindowsProc proc, IntPtr data);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int size);
         [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr hwnd, IntPtr rect, bool erase);
@@ -98,6 +98,8 @@ namespace Tetherwire
             {
                 open = IntPtr.Zero;
                 DestroyMenu(menu); // With its submenus
+                foreach (var item in all)
+                    item.Id = 0; // An item left out of the next opening must not change the line now at its id.
             }
             if (chosen != null)
                 chosen();
@@ -186,7 +188,8 @@ namespace Tetherwire
             flush();
         }
 
-        static bool SystemDark()
+        // The taskbar and its menus follow the system theme, not the apps' theme. Without the value: light.
+        internal static bool SystemDark()
         {
             object v = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
                                          "SystemUsesLightTheme", 1);

@@ -84,6 +84,8 @@ namespace Tetherwire
                 if (on)
                     SessionStop.Stop = true;
                 wake.Set();
+                if (!enabled)
+                    return; // Nothing to close
             }
             if (on)
                 paused.WaitOne(1500);
@@ -117,7 +119,11 @@ namespace Tetherwire
             }
         }
 
-        public const string TurnOnHotspot = "Turn on Personal Hotspot";
+        // States the tray reacts to.
+        public const string Waiting = "Waiting for iPhone", Connected = "Connected", Retrying = "Retrying in ",
+                            TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
+                            TurnOnHotspot = "Turn on Personal Hotspot";
+        const string Enabling = "Enabling USB tethering";
 
         internal static string Describe(Exception e)
         {
@@ -221,7 +227,7 @@ namespace Tetherwire
                         {
                             modeTried = false;
                             denied = false;
-                            Show("Waiting for iPhone",
+                            Show(Waiting,
                                  "Connect your iPhone by USB, unlock it and turn on Personal Hotspot.");
                             // WM_DEVICECHANGE wakes the worker. Poll occasionally in case a notification was
                             // missed.
@@ -240,7 +246,7 @@ namespace Tetherwire
                             watchDevices = false;
                             // Windows selected a configuration without USB networking.
                             modeTried = true;
-                            Show("Enabling USB tethering", "Checking USB configurations.");
+                            Show(Enabling, "Checking USB configurations.");
                             UsbMode.Result mode;
                             try
                             {
@@ -254,7 +260,7 @@ namespace Tetherwire
                             switch (mode)
                             {
                             case UsbMode.Result.Applied:
-                                Show("Enabling USB tethering",
+                                Show(Enabling,
                                      "The USB connection is restarting. Wait a few seconds.");
                                 delay = 4;
                                 break;
@@ -272,7 +278,7 @@ namespace Tetherwire
                                 break;
                             }
                         }
-                        else if (state == "Enabling USB tethering")
+                        else if (state == Enabling)
                         {
                             Show("iPhone connected, hotspot unavailable",
                                  "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.");
@@ -327,7 +333,7 @@ namespace Tetherwire
                                             {
                                                 current = s;
                                                 Volatile.Write(ref onlineSince, Stopwatch.GetTimestamp());
-                                                Show("Connected", "");
+                                                Show(Connected, "");
                                             });
                             }
                             catch (Exception e)
@@ -373,7 +379,7 @@ namespace Tetherwire
                             else if (!online && t != null && !UsbMode.IsPresent(t.Id))
                             {
                                 delay = 1;
-                                Show("Waiting for iPhone", "");
+                                Show(Waiting, "");
                                 Log.Write("iPhone disconnected");
                             }
                             else if (e is HotspotOff)
@@ -389,7 +395,7 @@ namespace Tetherwire
                             else
                             {
                                 delay = Math.Min(30, 2 << Math.Min(4, errors++));
-                                Show("Retrying in " + delay + " s", Describe(e));
+                                Show(Retrying + delay + " s", Describe(e));
                                 Log.Write("Error: " + Describe(e));
                             }
                         }
@@ -400,8 +406,8 @@ namespace Tetherwire
                     if (current != null)
                     {
                         current = null;
-                        if (enabled && !quit && state == "Connected")
-                            Show("Waiting for iPhone", "");
+                        if (enabled && !quit && state == Connected)
+                            Show(Waiting, "");
                         else
                             changed();
                     }

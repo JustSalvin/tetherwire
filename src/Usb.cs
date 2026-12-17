@@ -474,7 +474,7 @@ namespace Tetherwire
         int first, count;
         Transfer spare;
         bool closed;
-        public int Depth { get { return slots.Length; } }
+        int Depth { get { return slots.Length; } }
 
         // packetSize is the OUT endpoint's maximum packet size. Use 0 for reads.
         public Transfers(IAsyncPipe io, bool read, int depth, int packetSize)

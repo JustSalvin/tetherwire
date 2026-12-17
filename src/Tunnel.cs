@@ -123,25 +123,13 @@ namespace Tetherwire
             return h;
         }
 
-        static void Check(uint code, string op)
-        {
-            if (code != 0)
-                throw new Win32Exception((int)code, op);
-        }
-
         // Wait for Windows to finish installing the device after a USB configuration change.
         static IntPtr CreateAdapter()
         {
             int err = 0;
             for (int attempt = 0; attempt < 3 && !SessionStop.Stop; attempt++)
             {
-                try
-                {
-                    CMP_WaitNoPendingInstallEvents(20000);
-                }
-                catch (EntryPointNotFoundException)
-                {
-                }
+                CMP_WaitNoPendingInstallEvents(20000);
                 Guid id = Identity;
                 IntPtr a = CreateWithGuid(App.Title, App.Title, ref id);
                 if (a != IntPtr.Zero)
@@ -170,7 +158,6 @@ namespace Tetherwire
         // configure runs once the adapter exists, before it gets the leased address.
         public void Open(Lease lease, int limit, Action<Tunnel> configure)
         {
-            CheckNetwork();
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
             Setup.PrepareWintun();
@@ -181,14 +168,14 @@ namespace Tetherwire
             InitializeUnicastIpAddressEntry(out row);
             WintunGetAdapterLUID(adapter, out row.Luid);
             uint idx;
-            Check(ConvertInterfaceLuidToIndex(ref row.Luid, out idx), "Interface index");
+            Routes.Check(ConvertInterfaceLuidToIndex(ref row.Luid, out idx), "Interface index");
             Index = idx;
             configure(this);
             row.Family = 2;
             row.Ip = BitConverter.ToUInt32(lease.Ip, 0);
             row.Prefix = 28;
             row.Valid = row.Preferred = (uint)(limit + 5);
-            Check(CreateUnicastIpAddressEntry(ref row), "Assigning IPv4 address");
+            Routes.Check(CreateUnicastIpAddressEntry(ref row), "Assigning IPv4 address");
             assigned = true;
             for (int i = 0; i < 40 && !SessionStop.Stop; i++)
             {
@@ -209,11 +196,11 @@ namespace Tetherwire
             if (!assigned || seconds < 10)
                 throw new InvalidOperationException();
             Row current = row;
-            Check(GetUnicastIpAddressEntry(ref current), "Checking address before renewal");
+            Routes.Check(GetUnicastIpAddressEntry(ref current), "Checking address before renewal");
             if (current.Luid != row.Luid || current.Ip != row.Ip || current.Dad != 4 || current.Prefix != 28)
                 throw new IOException("USB address changed.");
             current.Valid = current.Preferred = (uint)seconds;
-            Check(SetUnicastIpAddressEntry(ref current), "Renewing IPv4 address");
+            Routes.Check(SetUnicastIpAddressEntry(ref current), "Renewing IPv4 address");
         }
 
         // Return false if the Wintun ring is full.

@@ -73,7 +73,7 @@ namespace Tetherwire
                 object bag;
                 if (d.TryGetValue("EscrowBag", out bag))
                     r.Escrow = bag as byte[];
-                // A host key this PC or user can no longer decrypt makes the record useless: pair again.
+                // A host key this PC can no longer decrypt makes the record useless: pair again.
                 byte[] key = ProtectedData.Unprotect(r.identity, null, DataProtectionScope.LocalMachine);
                 Array.Clear(key, 0, key.Length);
                 return r;

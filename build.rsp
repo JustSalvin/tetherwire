@@ -5,6 +5,7 @@
 -warnaserror+
 -out:bin/Tetherwire.exe
 -win32manifest:src/Tetherwire.manifest
+-win32icon:src/Tetherwire.ico
 -resource:vendor/wintun/wintun.dll,wintun.dll
 -resource:vendor/driver/appleusbethernet_(interface_2).inf,driver/appleusbethernet_(interface_2).inf
 -resource:vendor/driver/AppleUSBEthernet_(Interface_2).cat,driver/AppleUSBEthernet_(Interface_2).cat

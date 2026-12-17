@@ -1,20 +1,23 @@
-using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
-using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
 using System.Text;
 using System.Windows.Forms;
+using System;
+using Microsoft.Win32;
 
 namespace Tetherwire
 {
-    // Extract embedded dependencies to an administrator-controlled directory on demand.
+    // Embedded files, the protected data folder, the driver and its certificate, and start at sign-in.
     static class Setup
     {
         public static readonly string Folder =
@@ -82,12 +85,11 @@ namespace Tetherwire
         public static readonly string DataFolder =
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), App.Title);
 
-        public static string PrepareDataFolder(string name, bool usersRead)
+        public static void PrepareDataFolder(string name, bool usersRead)
         {
             string dir = Path.Combine(DataFolder, name);
             Secure(DataFolder, true);
             Secure(dir, usersRead);
-            return dir;
         }
 
         internal static void Secure(string dir, bool usersRead)
@@ -176,7 +178,7 @@ namespace Tetherwire
         }
 
         // Bind libusbK to the network interface only.
-        public static bool InstallDriver(IntPtr owner)
+        public static bool InstallDriver()
         {
             string dir = Path.Combine(Folder, "driver");
             PrepareFolder(dir);
@@ -189,7 +191,7 @@ namespace Tetherwire
             {
                 TrustCertificate(Path.Combine(dir, "AppleUSBEthernet_(Interface_2).cat"), added);
                 Log.Write("Installing libusbK for " + Target.HardwareId);
-                if (!UpdateDriverForPlugAndPlayDevicesW(owner, Target.HardwareId, Path.Combine(dir, Inf),
+                if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, Target.HardwareId, Path.Combine(dir, Inf),
                                                         1 /* INSTALLFLAG_FORCE */, out reboot))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Driver installation failed");
             }
@@ -206,7 +208,7 @@ namespace Tetherwire
         public static string RemoveDriver()
         {
             var infs = new List<string>();
-            using (var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+            using (var root = Registry.LocalMachine.OpenSubKey(
                        @"SYSTEM\CurrentControlSet\Enum\" + Target.HardwareId))
             {
                 if (root != null)
@@ -220,14 +222,14 @@ namespace Tetherwire
                             string driver = node.GetValue("Driver") as string;
                             if (driver == null)
                                 continue;
-                            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                            using (var k = Registry.LocalMachine.OpenSubKey(
                                        @"SYSTEM\CurrentControlSet\Control\Class\" + driver))
                             {
                                 string inf = k == null ? null : k.GetValue("InfPath") as string;
                                 if (inf != null &&
-                                    System.Text.RegularExpressions.Regex.IsMatch(
+                                    Regex.IsMatch(
                                         inf, @"^oem\d+\.inf$",
-                                        System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
+                                        RegexOptions.IgnoreCase) &&
                                     !infs.Contains(inf))
                                     infs.Add(inf);
                             }
@@ -251,7 +253,7 @@ namespace Tetherwire
                         continue;
                     }
                 }
-                var info = new System.Diagnostics.ProcessStartInfo(
+                var info = new ProcessStartInfo(
                     Path.Combine(Environment.SystemDirectory, "pnputil.exe"),
                     "/delete-driver " + inf + " /uninstall")
                 {
@@ -259,7 +261,7 @@ namespace Tetherwire
                     CreateNoWindow = true,
                     RedirectStandardOutput = true
                 };
-                using (var p = System.Diagnostics.Process.Start(info))
+                using (var p = Process.Start(info))
                 {
                     string output = p.StandardOutput.ReadToEnd();
                     p.WaitForExit();

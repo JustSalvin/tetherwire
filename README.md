@@ -94,12 +94,16 @@ NuGet, verifies the archive's SHA-256 digest and uses the `mono:6.12` image.
 Both scripts read `build.rsp` and produce `bin/Tetherwire.exe` for Windows x64.
 Building the application runs no driver installer and changes no network settings.
 
-Run `.\build.cmd test` on Windows to check TCP acknowledgements, USB frame parsing,
-packet filtering and certificate matching offline. No phone or elevation is required.
+Run `.\build.cmd test` on Windows to check offline the protocol and safety code: USB
+frames, DHCP and lease renewal, packet filtering, TCP acknowledgements, property lists,
+usbmux replies, certificate matching, registry restore and the data folder's protection.
+No phone or elevation is required. The tests briefly use `HKCU\Software\Tetherwire-tests`
+and a temporary folder, and remove them.
 
 ## Project layout
 
-- `src/Tray.cs` and `DeviceMonitor.cs` handle startup, tray controls and reconnection.
+- `src/Tray.cs`, `TrayMenu.cs` and `DeviceMonitor.cs` handle startup, the tray icon and menu,
+  and reconnection.
 - `src/Usb*.cs` and `Pairing*.cs` handle USB access, mode switching and device trust.
 - `src/Session.cs` connects the packet processing code in `Protocol.cs`,
   `PacketFilter.cs` and `AckBatch.cs` to `Tunnel.cs` and `Routes.cs`.

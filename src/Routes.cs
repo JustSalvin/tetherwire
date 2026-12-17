@@ -1,7 +1,6 @@
 using System;
 using System.ComponentModel;
 using System.IO;
-using System.Net;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -98,7 +97,8 @@ namespace Tetherwire
         // The packet filter allows public destinations only.
         const string Dns = "1.1.1.1,1.0.0.1";
 
-        static void Check(uint code, string op)
+        // Shared with Tunnel: IP Helper calls return their error code.
+        internal static void Check(uint code, string op)
         {
             if (code != 0)
                 throw new Win32Exception((int)code, op);

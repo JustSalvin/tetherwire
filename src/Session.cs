@@ -34,8 +34,8 @@ namespace Tetherwire
         readonly Lease lease;
         readonly string device;
         readonly Transfers queue;
-        readonly PacketFilter web;
-        readonly Renewal leases;
+        readonly PacketFilter filter;
+        readonly Renewal renewal;
         readonly object writer = new object();
         readonly List<ArraySegment<byte>> frames = new List<ArraySegment<byte>>(21);
         Exception failure;
@@ -43,7 +43,6 @@ namespace Tetherwire
         public long Received, Sent;
         long fullQueueDrops, skippedBlocks;
         int brokenRun;
-        public string Address { get { return lease.Address; } }
         long Now
         {
             get { return lease.Age; }
@@ -55,8 +54,8 @@ namespace Tetherwire
             lease = a;
             device = id;
             queue = tx;
-            web = new PacketFilter(a);
-            leases = new Renewal(a);
+            filter = new PacketFilter(a);
+            renewal = new Renewal(a);
         }
 
         public static void Run(Target t, Action<string> stage, Action<Session> online)
@@ -194,7 +193,7 @@ namespace Tetherwire
                         tun.Inject(refusal, 0, refusal.Length);
                     continue;
                 }
-                pending.Push(tmp, web.Accept(tmp, 14, size, false));
+                pending.Push(tmp, filter.Accept(tmp, 14, size, false));
             }
         }
 
@@ -233,10 +232,10 @@ namespace Tetherwire
                 if (b[p + 13] != 0)
                     continue;
                 if (f.Count >= 282 && b[p + 23] == 17 && b[p + 34] == 0 && b[p + 35] == 67)
-                    leases.Input(f);
+                    renewal.Input(f);
                 if (!Lease.Same(b, p, lease.Mac) || !Lease.Same(b, p + 6, lease.Peer))
                     continue;
-                int len = web.Accept(b, p + 14, f.Count - 14, true);
+                int len = filter.Accept(b, p + 14, f.Count - 14, true);
                 if (len == 0)
                     continue;
                 if (tun.Inject(b, p + 14, len))
@@ -251,7 +250,7 @@ namespace Tetherwire
         // Watch USB progress and renew the lease and routes.
         void Control(Action<Session> online)
         {
-            int lifetime = Math.Min(120, leases.Left(Now));
+            int lifetime = Math.Min(120, renewal.Left(Now));
             using (var route = new Routes.Default(tun, lifetime, false))
             using (var block6 = Routes.Default.Optional(tun, lifetime))
             {
@@ -275,12 +274,12 @@ namespace Tetherwire
                             throw new IOException("iPhone disconnected.");
                         check = now + 4;
                     }
-                    bool renewed = leases.Tick(now, dhcp, renewAddress);
+                    bool renewed = renewal.Tick(now, dhcp, renewAddress);
                     if (renewed)
                         Log.Write("Lease renewed. " + Health());
                     if (renewed || now >= refresh)
                     {
-                        int life = Math.Max(1, Math.Min(120, leases.Left(now)));
+                        int life = Math.Max(1, Math.Min(120, renewal.Left(now)));
                         route.Refresh(life);
                         if (block6 != null)
                             block6.Refresh(life);

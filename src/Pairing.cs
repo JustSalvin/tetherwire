@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 namespace Tetherwire
 {
-    // Open a short lockdown session to activate tethering on an already trusted device.
+    // Pair with the iPhone if needed and turn on tethering through a short lockdown session.
     static class Pairing
     {
         const string MuxPrefix = @"USB\VID_05AC&PID_12A8&MI_01\";
@@ -313,9 +313,9 @@ namespace Tetherwire
                     last = err;
                 }
                 if (err == "PairingDialogResponsePending")
-                    show("Trust this computer", "Tap Trust on your iPhone and enter your passcode.");
+                    show(DeviceMonitor.TrustComputer, "Tap Trust on your iPhone and enter your passcode.");
                 else if (err == "PasswordProtected")
-                    show("Unlock your iPhone", "Unlock your iPhone to see the trust request.");
+                    show(DeviceMonitor.Unlock, "Unlock your iPhone to see the trust request.");
                 else if (err == "UserDeniedPairing")
                     throw new PairingDenied();
                 else

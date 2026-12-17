@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -16,8 +17,8 @@ using System.Windows.Forms;
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 [assembly: System.Reflection.AssemblyTitle("Tetherwire")]
 [assembly: System.Reflection.AssemblyProduct("Tetherwire")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
 
 namespace Tetherwire
 {
@@ -33,7 +34,6 @@ namespace Tetherwire
             bool login = args.Length == 1 && args[0] == "/login";
             try
             {
-                // Resolve native dependencies from System32 and load Wintun by verified absolute path.
                 if (!SetDefaultDllDirectories(0x800))
                     throw new Win32Exception();
                 Application.EnableVisualStyles();
@@ -97,13 +97,12 @@ namespace Tetherwire
         readonly NotifyIcon icon = new NotifyIcon();
         readonly TrayMenu menu;
         readonly TrayMenu.Item status, detail, speed, toggle, driver, autostart, options, exit;
-        bool menuOpen;
+        bool menuOpen, asking; // asking: a prompt from the worker is open
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         readonly DeviceWindow ui = new DeviceWindow();
         readonly DeviceMonitor monitor;
-        readonly Icon online = Draw(Color.FromArgb(0, 150, 80)),
-                      offline = Draw(Color.FromArgb(120, 120, 120)),
-                      warning = Draw(Color.FromArgb(215, 120, 0));
+        Icon online, offline, warning;
+        bool darkIcons;
         long lastRx, lastTx, lastTicks;
         string asked; // The request last shown in a balloon
         Session lastSession;
@@ -117,7 +116,7 @@ namespace Tetherwire
             ui.Sleeping += monitor.SetSleeping;
             status = new TrayMenu.Item { Text = "Starting", Enabled = false };
             detail = new TrayMenu.Item { Enabled = false };
-            speed = new TrayMenu.Item { Enabled = false };
+            speed = new TrayMenu.Item { Text = "", Enabled = false };
             toggle = new TrayMenu.Item { Click = delegate {
                 monitor.SetEnabled(!monitor.Enabled);
                 Refresh();
@@ -131,6 +130,7 @@ namespace Tetherwire
             } };
             exit = new TrayMenu.Item { Text = "Exit", Click = delegate { Quit(); } };
             menu = new TrayMenu(handle);
+            DrawIcons();
             icon.Icon = offline;
             icon.Text = App.Title;
             icon.Visible = true;
@@ -145,6 +145,7 @@ namespace Tetherwire
                 Refresh();
             };
             Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
             monitor.Start();
         }
 
@@ -163,31 +164,59 @@ namespace Tetherwire
             }
         }
 
+        void OnPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            StateChanged(); // The taskbar may have changed theme: redraw the icon.
+        }
+
+        // Draw the icons for the taskbar's theme. Returns the icons they replace, to dispose once unused.
+        Icon[] DrawIcons()
+        {
+            bool dark = TrayMenu.SystemDark();
+            if (online != null && dark == darkIcons)
+                return null;
+            var old = online == null ? null : new[] { online, offline, warning };
+            Color phone = dark ? Color.White : Color.Black;
+            int size = SystemInformation.SmallIconSize.Width;
+            online = Draw(size, phone, Color.FromArgb(22, 198, 12));
+            offline = Draw(size, phone, Color.FromArgb(120, phone));
+            warning = Draw(size, phone, Color.FromArgb(247, 99, 12));
+            darkIcons = dark;
+            return old;
+        }
+
         [DllImport("user32.dll")]
         static extern bool DestroyIcon(IntPtr handle);
-        static Icon Draw(Color color)
+
+        // A phone with its cable ending in a plug, on a 16-unit grid so that edges fall on whole pixels at
+        // 16 px. The phone's island is a hole; the cable shows the state.
+        static Icon Draw(int size, Color phone, Color cable)
         {
-            using (var bmp = new Bitmap(32, 32))
+            using (var bmp = new Bitmap(size, size))
             using (var g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                using (var path = new GraphicsPath())
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.ScaleTransform(size / 16f, size / 16f);
+                using (var body = new GraphicsPath(FillMode.Alternate))
+                using (var b = new SolidBrush(phone))
                 {
-                    var r = new Rectangle(8, 2, 16, 28);
-                    int d = 6;
-                    path.AddArc(r.X, r.Y, d, d, 180, 90);
-                    path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-                    path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-                    path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-                    path.CloseFigure();
-                    using (var b = new SolidBrush(color))
-                        g.FillPath(b, path);
+                    AddRound(body, 2, 1, 7, 11.5f, 2);
+                    AddRound(body, 4.5f, 2.25f, 2, 1, 0.5f);
+                    g.FillPath(b, body);
                 }
-                using (var w = new SolidBrush(Color.White))
+                using (var wire = new GraphicsPath())
+                using (var plug = new GraphicsPath())
+                using (var p = new Pen(cable, 1.5f))
+                using (var b = new SolidBrush(cable))
                 {
-                    g.FillRectangle(w, 11, 6, 10, 18);
-                    g.FillEllipse(w, 14, 25, 4, 4);
+                    wire.AddLine(5.5f, 12.5f, 5.5f, 13);
+                    wire.AddBezier(5.5f, 13, 5.5f, 15.75f, 12.5f, 15.75f, 12.5f, 13);
+                    wire.AddLine(12.5f, 13, 12.5f, 9);
+                    g.DrawPath(p, wire);
+                    AddRound(plug, 11, 5.5f, 3, 4, 0.75f);
+                    g.FillPath(b, plug);
+                    g.FillRectangle(b, 11.5f, 3.5f, 2, 2.25f);
                 }
                 IntPtr handle = bmp.GetHicon();
                 try
@@ -201,6 +230,17 @@ namespace Tetherwire
             }
         }
 
+        static void AddRound(GraphicsPath path, float x, float y, float w, float h, float r)
+        {
+            float d = r * 2;
+            path.StartFigure();
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+        }
+
         static string Mbps(long bytes, double seconds)
         {
             double v = seconds > 0 ? bytes * 8 / seconds / 1e6 : 0;
@@ -209,7 +249,7 @@ namespace Tetherwire
 
         void ShowMenu()
         {
-            if (closing || menuOpen)
+            if (closing || menuOpen || asking)
                 return;
             menuOpen = true;
             try
@@ -238,10 +278,11 @@ namespace Tetherwire
         }
 
         // The open menu keeps its width, so every speed is padded to the width of the longest one.
+        static readonly Font MenuFont = SystemFonts.MenuFont;
         static readonly int SpeedWidth = Measure("Download 8888   Upload 8888 Mbit/s");
         static int Measure(string s)
         {
-            return TextRenderer.MeasureText(s, SystemFonts.MenuFont).Width;
+            return TextRenderer.MeasureText(s, MenuFont).Width;
         }
 
         void ShowSpeed(string s)
@@ -284,16 +325,20 @@ namespace Tetherwire
             }
             else
                 lastSession = null;
-            Icon next = on ? online : monitor.NeedsDriver || s.StartsWith("Retrying") ? warning : offline;
+            Icon[] old = DrawIcons();
+            Icon next = on ? online : monitor.NeedsDriver || s.StartsWith(DeviceMonitor.Retrying) ? warning : offline;
             if (icon.Icon != next)
                 icon.Icon = next;
+            if (old != null)
+                foreach (var i in old)
+                    i.Dispose();
             string tip = App.Title + " - " + s;
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             // Show each request once until the iPhone connects or goes away: retries pass through other states.
-            if (on || s == "Waiting for iPhone")
+            if (on || s == DeviceMonitor.Waiting)
                 asked = null;
             else if (s != asked &&
-                     (s == "Trust this computer" || s == "Unlock your iPhone" || s == DeviceMonitor.TurnOnHotspot))
+                     (s == DeviceMonitor.TrustComputer || s == DeviceMonitor.Unlock || s == DeviceMonitor.TurnOnHotspot))
             {
                 icon.ShowBalloonTip(10000, s, d, ToolTipIcon.Info);
                 asked = s;
@@ -319,18 +364,26 @@ namespace Tetherwire
         bool AskDriver(Target t)
         {
             bool yes = (bool)ui.Invoke(new Func<bool>(delegate {
-                return OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
-                             "one-time installation on this PC.\n\n" +
-                                 "Windows will make these changes.\n" +
-                                 "- Trust the driver certificate created by Zadig in the machine-wide Root " +
-                                 "and Trusted Publishers stores.\n" +
-                                 "- Switch the iPhone network interface from \"" + t.DriverName +
-                                 "\" to libusbK.\n" +
-                                 ("- Apple USB tethering will be unavailable until you remove this " +
-                                  "driver.\n\n") +
-                                 "Install the driver now?",
-                             MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                             MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+                asking = true; // Exit or driver removal from the menu would wait for this worker.
+                try
+                {
+                    return OnTop(App.Title + " needs the libusbK driver on the network interface. This is a " +
+                                 "one-time installation on this PC.\n\n" +
+                                     "Windows will make these changes.\n" +
+                                     "- Trust the driver certificate created by Zadig in the machine-wide Root " +
+                                     "and Trusted Publishers stores.\n" +
+                                     "- Switch the iPhone network interface from \"" + t.DriverName +
+                                     "\" to libusbK.\n" +
+                                     ("- Apple USB tethering will be unavailable until you remove this " +
+                                      "driver.\n\n") +
+                                     "Install the driver now?",
+                                 MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                                 MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+                }
+                finally
+                {
+                    asking = false;
+                }
             }));
             if (!yes)
             {
@@ -339,7 +392,7 @@ namespace Tetherwire
             }
             try
             {
-                bool reboot = Setup.InstallDriver(IntPtr.Zero);
+                bool reboot = Setup.InstallDriver();
                 ui.BeginInvoke(new Action(delegate {
                     MessageBox.Show(
                         reboot
@@ -385,7 +438,7 @@ namespace Tetherwire
         void RemoveDriver()
         {
             if (MessageBox.Show(
-                    "Remove the " + App.Title + " driver and the trust entries added by this version?\n\n" +
+                    "Remove the " + App.Title + " driver and the trust entries it added?\n\n" +
                         "This disconnects " + App.Title + ". When you reconnect, Windows can use the Apple driver " +
                         "if available.",
                     App.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
@@ -419,7 +472,7 @@ namespace Tetherwire
             {
                 Log.Write("Log opened");
                 Process.Start(
-                    new ProcessStartInfo("notepad.exe", "\"" + Log.Path + "\"") { UseShellExecute = false });
+                    new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"), "\"" + Log.Path + "\"") { UseShellExecute = false });
             }
             catch (Exception e)
             {
@@ -463,12 +516,13 @@ namespace Tetherwire
             if (disposing)
             {
                 Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
+                Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
                 icon.Dispose();
                 tick.Dispose();
                 ui.Dispose();
-                online.Dispose();
-                offline.Dispose();
-                warning.Dispose();
+                foreach (var i in new[] { online, offline, warning })
+                    if (i != null)
+                        i.Dispose();
             }
             base.Dispose(disposing);
         }

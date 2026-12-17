@@ -4,4 +4,5 @@
 *.sh text eol=lf
 *.rsp text eol=lf
 *.md text eol=lf
+*.ico -text
 vendor/** -text

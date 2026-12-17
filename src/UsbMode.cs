@@ -177,6 +177,8 @@ namespace Tetherwire
                         continue;
                     int total = head[2] | head[3] << 8;
                     byte[] c = Descriptor(hub, port, 2, i, Math.Min(total, 4096));
+                    if (c.Length < 9)
+                        continue;
                     int value = c[5];
                     bool net = false;
                     var summary = new System.Text.StringBuilder();
