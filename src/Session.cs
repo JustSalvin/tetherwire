@@ -150,17 +150,14 @@ namespace Tetherwire
         {
             // A stop cancels the USB send queue at once: a thread waiting for room in it may hold the writer lock
             // that the receive loop needs before it can notice the stop.
-            var cancel = SessionStop.Interrupt(queue.Cancel);
-            var control = new Thread(() => Guard(() => Control(online)));
-            control.IsBackground = true;
-            control.Name = "Session monitor";
-            var sender = new Thread(() => Guard(Outbound));
-            sender.IsBackground = true;
-            sender.Name = "USB send";
-            sender.Start();
-            control.Start();
+            IDisposable cancel = null;
+            var control = new Thread(() => Guard(() => Control(online))) { IsBackground = true, Name = "Session monitor" };
+            var sender = new Thread(() => Guard(Outbound)) { IsBackground = true, Name = "USB send" };
             try
             {
+                cancel = SessionStop.Interrupt(queue.Cancel);
+                sender.Start();
+                control.Start();
                 Action<byte[], int> process = Incoming;
                 while (!SessionStop.Stop)
                 {
@@ -176,9 +173,11 @@ namespace Tetherwire
             {
                 Interlocked.CompareExchange(ref failure, new OperationCanceledException(), null);
                 SessionStop.Stop = true;
-                control.Join();
-                sender.Join();
-                cancel.Dispose();
+                foreach (var thread in new[] { control, sender })
+                    if (thread.ThreadState != System.Threading.ThreadState.Unstarted)
+                        thread.Join();
+                if (cancel != null)
+                    cancel.Dispose();
             }
             Log.Write("Session ended. " + Health());
             if (!(failure is OperationCanceledException))

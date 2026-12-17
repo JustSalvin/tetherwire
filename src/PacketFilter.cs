@@ -108,7 +108,7 @@ namespace Tetherwire
                 return false;
             return true;
         }
-        bool Match(byte[] b, int ip, int tp, int proto, bool input, bool error)
+        bool Match(byte[] b, int ip, int tp, int proto, bool input, bool error, bool more)
         {
             uint peer = Addr(b, ip + (input ? 12 : 16));
             uint ports;
@@ -162,11 +162,10 @@ namespace Tetherwire
                     localPorts.Allow(port, false, now, Keep);
                     return udp.Allow(key, false, now, Keep);
                 }
-                if (udp.Allow(key, true, now, Keep))
-                    return true;
-                if (error || !localPorts.Allow(port, true, now, Keep))
+                if (!udp.Allow(key, true, now, Keep) && (error || !localPorts.Allow(port, true, now, Keep)))
                     return false;
-                peers.Allow(peer, false, now, Keep); // A reply from another peer: let its later fragments in
+                if (more)
+                    peers.Allow(peer, false, now, Keep); // Its later fragments carry no ports: they need the peer
                 return true;
             }
         }
@@ -205,7 +204,7 @@ namespace Tetherwire
                 if ((b[inner] >> 4) != 4 || ih < 20 || body < 8 + ih + 8 || (Bytes.U16(b, inner + 6) & 0x1fff) != 0 ||
                     !Bytes.Same(b, inner + 12, local))
                     return 0;
-                return Match(b, inner, inner + ih, b[inner + 9], false, true) ? len : 0;
+                return Match(b, inner, inner + ih, b[inner + 9], false, true, false) ? len : 0;
             }
             if (!Public(b, peerAt))
                 return 0;
@@ -231,7 +230,7 @@ namespace Tetherwire
             }
             else
                 return 0;
-            return Match(b, p, tp, proto, input, false) ? len : 0;
+            return Match(b, p, tp, proto, input, false, more) ? len : 0;
         }
     }
 }

@@ -420,7 +420,7 @@ namespace Tetherwire
         // if the service fails while it runs: retry later instead of taking interface 1 from it.
         public static Stream Connect(string serial, ushort port, int waitMs)
         {
-            if (serial == null || !Trusted())
+            if (serial == null)
                 return null;
             var waited = Stopwatch.StartNew();
             NetworkStream c = null;
@@ -484,6 +484,8 @@ namespace Tetherwire
                     if (pending.AsyncWaitHandle.WaitOne(1000))
                     {
                         sock.EndConnect(pending);
+                        if (!Trusted(sock))
+                            return null;
                         var s = new NetworkStream(sock, true) { ReadTimeout = 5000, WriteTimeout = 5000 };
                         sock = null;
                         return s;
@@ -511,17 +513,19 @@ namespace Tetherwire
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr h);
 
-        // Any local program can listen on the port when the service is stopped. Trust only a program installed
-        // under Program Files, which standard users cannot write to.
-        static bool Trusted()
+        // Any local program can listen on the port while the service is stopped or restarting. Trust only a program
+        // installed under Program Files, which standard users cannot write to, and check the process at the other
+        // end of each connection rather than a listener once.
+        static bool Trusted(Socket sock)
         {
-            int size = 4096;
+            int client = ((IPEndPoint)sock.LocalEndPoint).Port;
+            int size = 16384;
             byte[] table = null;
             uint err = 122;
             for (int attempt = 0; attempt < 4 && err == 122; attempt++) // ERROR_INSUFFICIENT_BUFFER
             {
                 table = new byte[size];
-                err = GetExtendedTcpTable(table, ref size, false, 2, 3, 0); // AF_INET, TCP_TABLE_OWNER_PID_LISTENER
+                err = GetExtendedTcpTable(table, ref size, false, 2, 5, 0); // AF_INET, TCP_TABLE_OWNER_PID_ALL
             }
             if (err != 0)
                 return false;
@@ -529,9 +533,8 @@ namespace Tetherwire
             for (int i = 0; i < rows && 4 + 24 * (i + 1) <= table.Length; i++)
             {
                 int row = 4 + 24 * i; // MIB_TCPROW_OWNER_PID: state, address, port, remote address, port, PID
-                uint address = BitConverter.ToUInt32(table, row + 4);
-                int localPort = Bytes.U16(table, row + 8);
-                if (localPort == Port && (address == 0x0100007F || address == 0))
+                if (BitConverter.ToUInt32(table, row + 4) == 0x0100007F && Bytes.U16(table, row + 8) == Port &&
+                    Bytes.U16(table, row + 16) == client)
                     return FromProgramFiles(BitConverter.ToInt32(table, row + 20));
             }
             return false;

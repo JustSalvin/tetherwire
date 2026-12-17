@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Security;
 using System.Security;
@@ -74,18 +75,10 @@ namespace Tetherwire
             return d;
         }
 
-        // A string from the iPhone, short and on one line: it goes to the log and the tray.
         static string Str(Dictionary<string, object> d, string key)
         {
             object v;
-            var s = d.TryGetValue(key, out v) ? v as string : null;
-            if (s == null)
-                return null;
-            var b = new StringBuilder(Math.Min(s.Length, 200));
-            foreach (char c in s)
-                if (b.Length < 200)
-                    b.Append(Char.IsControl(c) ? ' ' : c);
-            return b.ToString();
+            return d.TryGetValue(key, out v) ? v as string : null;
         }
 
         // Prefer Apple Mobile Device Service, which owns interface 1 while it runs: this leaves Apple's
@@ -214,10 +207,7 @@ namespace Tetherwire
                 string err = Str(r, "Error");
                 if (err == null)
                 {
-                    object bag;
-                    if (r.TryGetValue("EscrowBag", out bag))
-                        rec.Escrow = bag as byte[];
-                    rec.Save();
+                    rec.Save(); // The escrow bag in the reply is not kept: nothing here uses it
                     Log.Write("This iPhone now trusts this PC.");
                     return rec;
                 }
@@ -259,18 +249,18 @@ namespace Tetherwire
                 throw new IOException("The iPhone did not offer an encrypted session.");
             using (var cert = rec.Identity())
             using (var device = new X509Certificate2(rec.Device))
-            using (var tls = new SslStream(plain, true,
+            using (var tls = new SslStream(new Bounded(plain, 30), true,
                 (sender, peer, chain, errors) => PairingRecord.MatchesDevice(device, peer),
                 (sender, host, list, remote, issuers) => cert))
             {
                 tls.AuthenticateAsClient("iPhone", new X509CertificateCollection { cert }, SslProtocols.Tls12, false);
                 Log.Write("Opened iPhone session (" + tls.SslProtocol + ")");
-                Stop(new Lockdown(tls), session);
+                StopSession(new Lockdown(tls), session);
             }
             return null;
         }
 
-        static void Stop(Lockdown ld, string session)
+        static void StopSession(Lockdown ld, string session)
         {
             var q = Req("StopSession");
             q["SessionID"] = session;
@@ -289,7 +279,7 @@ namespace Tetherwire
 
     sealed class PairingDenied : IOException
     {
-        public PairingDenied() : base("Disconnect and reconnect your iPhone to try again.") {}
+        public PairingDenied() : base(DeviceMonitor.Replug) {}
     }
 
     // Lockdown frames carry a four-byte big-endian length followed by a property list.
@@ -332,6 +322,57 @@ namespace Tetherwire
                 got += r;
             }
             return b;
+        }
+    }
+
+    // Reads stop after a deadline: the TLS negotiation reads many times, each with its own timeout.
+    sealed class Bounded : Stream
+    {
+        readonly Stream s;
+        readonly Stopwatch time = Stopwatch.StartNew();
+        readonly int limit;
+
+        public Bounded(Stream s, int seconds)
+        {
+            this.s = s;
+            limit = seconds * 1000;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (SessionStop.Stop)
+                throw new OperationCanceledException();
+            if (time.ElapsedMilliseconds > limit)
+                throw new TimeoutException("The iPhone answered too slowly.");
+            return s.Read(buffer, offset, count);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            s.Write(buffer, offset, count);
+        }
+
+        public override void Flush()
+        {
+            s.Flush();
+        }
+
+        public override bool CanRead { get { return true; } }
+        public override bool CanWrite { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position
+        {
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
+        }
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            throw new NotSupportedException();
+        }
+        public override void SetLength(long value)
+        {
+            throw new NotSupportedException();
         }
     }
 

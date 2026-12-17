@@ -515,6 +515,7 @@ static class Tests
         public bool Complete = true;
         public int Aborts;
         public ManualResetEvent Hold; // Set: writes stay pending until an abort
+        public readonly ManualResetEvent Waiting = new ManualResetEvent(false); // A write waits on Hold
         public void Submit(Transfer s, bool input)
         {
             Lengths.Add(s.Count);
@@ -527,6 +528,7 @@ static class Tests
         {
             if (Hold != null)
             {
+                Waiting.Set();
                 Hold.WaitOne();
                 size = 0;
                 return 995; // Aborted
@@ -605,34 +607,44 @@ static class Tests
                 }
             });
             sender.Start();
-            bool blocked = !sender.Join(200);
+            bool blocked = pipe.Waiting.WaitOne(2000) && sender.IsAlive;
             using (SessionStop.Interrupt(tx.Cancel))
                 SessionStop.Stop = true;
             bool ended = sender.Join(2000);
             SessionStop.Stop = false;
             Check(blocked && ended && error != null, "Stop ends a write blocked on a full queue");
         }
+        pipe.Hold.Dispose();
+        pipe.Waiting.Dispose();
     }
 
     // Only the filters the app removed come back; the current list decides the others.
     static void FilterRestore()
     {
-        string path = @"Software\Tetherwire-tests-" + Guid.NewGuid().ToString("N");
-        try
-        {
-            using (var k = Registry.CurrentUser.CreateSubKey(path))
-            {
-                k.SetValue("UpperFilters", new[] { "Added" }, RegistryValueKind.MultiString);
-                UsbMode.RestoreFilters(k, "UpperFilters", new[] { "WUDFRd", "Uninstalled", "AppleKmdfFilter" },
-                                       new[] { "AppleKmdfFilter", "WUDFRd" });
-                Check(String.Join(",", (string[])k.GetValue("UpperFilters")) == "WUDFRd,AppleKmdfFilter,Added",
-                      "Only removed filters restored");
-            }
-        }
-        finally
-        {
-            Registry.CurrentUser.DeleteSubKeyTree(path, false);
-        }
+        string[] apple = { "AppleKmdfFilter", "WUDFRd" };
+        Check(String.Join(",", UsbMode.Merge(new[] { "WUDFRd", "Uninstalled", "AppleKmdfFilter" }, new[] { "Added" },
+                                             apple)) == "WUDFRd,AppleKmdfFilter,Added", "Only removed filters restored");
+        // A second suspension after a driver update added WUDFRd: the backup gains it, and Reset restores both.
+        string[] backup = UsbMode.Merge(new[] { "AppleKmdfFilter" }, new[] { "AppleKmdfFilter", "WUDFRd" }, apple);
+        Check(String.Join(",", UsbMode.Merge(backup, new string[0], apple)) == "AppleKmdfFilter,WUDFRd",
+              "Filters added between two suspensions restored");
+    }
+
+    // A fragmented UDP reply from another peer on an active local port: its later fragments get in too.
+    static void UdpFragments()
+    {
+        byte[] local = { 172, 20, 10, 2 }, server = { 9, 9, 9, 9 }, other = { 1, 1, 1, 1 };
+        var filter = new PacketFilter(new Lease { Ip = local });
+        var request = Ip4(17, local, server, 0, 28);
+        request[20] = 0x13; request[21] = 0x88; request[22] = 0; request[23] = 53; // 5000 -> 53
+        request[25] = 8; // UDP length
+        var first = Ip4(17, other, local, 0x2000, 1480); // More fragments
+        first[20] = 0; first[21] = 53; first[22] = 0x13; first[23] = 0x88;
+        var tail = Ip4(17, other, local, 185, 548);
+        Check(filter.Accept(tail, 0, tail.Length, true) == 0, "UDP fragment before any request");
+        Check(filter.Accept(request, 0, request.Length, false) == 28, "Outgoing UDP request");
+        Check(filter.Accept(first, 0, first.Length, true) == 1480 && filter.Accept(tail, 0, tail.Length, true) == 548,
+              "Fragmented UDP reply from another peer");
     }
 
     static void ZeroLengthPackets()
@@ -742,10 +754,8 @@ static class Tests
     static void DataFolderLinks()
     {
         string root = Path.Combine(Path.GetTempPath(), "Tetherwire-tests-" + Guid.NewGuid().ToString("N"));
-        string target = Path.Combine(root, "target"), link = Path.Combine(root, "link"),
-               file = Path.Combine(root, "file");
+        string target = Path.Combine(root, "target"), link = Path.Combine(root, "link");
         Directory.CreateDirectory(target);
-        File.WriteAllText(file, "");
         try
         {
             var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"")
@@ -782,6 +792,7 @@ static class Tests
         CancelledWrites();
         StopInterruptsWrites();
         FilterRestore();
+        UdpFragments();
         PropertyListDepth();
         DataFolderLinks();
         using (var key = new RSACng(2048))

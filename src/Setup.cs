@@ -10,10 +10,8 @@ using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
 using System.Security.Principal;
-using System.Text.RegularExpressions;
 using System.Text;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace Tetherwire
 {
@@ -181,52 +179,21 @@ namespace Tetherwire
         // Remove the network driver and restore saved USB settings.
         public static string RemoveDriver()
         {
+            // This app's packages in the driver store: published INFs identical to the embedded one, whether or not
+            // a device still uses them.
             var infs = new List<string>();
-            using (var root = Registry.LocalMachine.OpenSubKey(
-                       Devices.EnumKey + Target.HardwareId))
-            {
-                if (root != null)
-                    foreach (string instance in root.GetSubKeyNames())
-                    {
-                        using (var node = root.OpenSubKey(instance))
-                        {
-                            if (node == null || !String.Equals(node.GetValue("Service") as string, "libusbK",
-                                                               StringComparison.OrdinalIgnoreCase))
-                                continue;
-                            string driver = node.GetValue("Driver") as string;
-                            if (driver == null)
-                                continue;
-                            using (var k = Registry.LocalMachine.OpenSubKey(
-                                       @"SYSTEM\CurrentControlSet\Control\Class\" + driver))
-                            {
-                                string inf = k == null ? null : k.GetValue("InfPath") as string;
-                                if (inf != null &&
-                                    Regex.IsMatch(
-                                        inf, @"^oem\d+\.inf$",
-                                        RegexOptions.IgnoreCase) &&
-                                    !infs.Contains(inf))
-                                    infs.Add(inf);
-                            }
-                        }
-                    }
-            }
-            var report = new StringBuilder();
-            bool removed = true;
             string expectedHash;
             using (var embedded = new MemoryStream(Resource("driver/" + Inf), false))
                 expectedHash = Sha256(embedded);
+            foreach (string path in Directory.GetFiles(
+                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF"), "oem*.inf"))
+                using (var installed = File.OpenRead(path))
+                    if (Sha256(installed) == expectedHash)
+                        infs.Add(Path.GetFileName(path));
+            var report = new StringBuilder();
+            bool removed = true, reboot = false;
             foreach (string inf in infs)
             {
-                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", inf);
-                using (var installed = File.OpenRead(path))
-                {
-                    if (Sha256(installed) != expectedHash)
-                    {
-                        removed = false;
-                        report.AppendLine("Skipped " + inf + " because it belongs to a different driver package.");
-                        continue;
-                    }
-                }
                 var info = new ProcessStartInfo(
                     Path.Combine(Environment.SystemDirectory, "pnputil.exe"),
                     "/delete-driver " + inf + " /uninstall")
@@ -241,6 +208,7 @@ namespace Tetherwire
                     p.WaitForExit();
                     if (p.ExitCode != 0 && p.ExitCode != 3010)
                         removed = false;
+                    reboot |= p.ExitCode == 3010;
                     Log.Write("pnputil " + inf + " -> " + p.ExitCode + " | " +
                               output.Replace(Environment.NewLine, " "));
                     report.AppendLine(p.ExitCode == 0 || p.ExitCode == 3010
@@ -249,7 +217,9 @@ namespace Tetherwire
                 }
             }
             if (infs.Count == 0)
-                report.AppendLine("No libusbK driver found for the iPhone.");
+                report.AppendLine("No " + App.Title + " driver found.");
+            if (reboot)
+                report.AppendLine("Restart Windows to finish removing the driver.");
             if (removed)
                 RemoveOwnedCertificates(new[] { StoreName.Root, StoreName.TrustedPublisher }, report);
             try

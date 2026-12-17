@@ -36,7 +36,7 @@ namespace Tetherwire
                         File.Move(Path, Path + ".old");
                     }
                     File.AppendAllText(Path,
-                                       DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + text +
+                                       DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + Line(text, 2000) +
                                            Environment.NewLine,
                                        Encoding.UTF8);
                 }
@@ -44,6 +44,19 @@ namespace Tetherwire
             catch (Exception)
             {
             }
+        }
+
+        // Text from a device can be long or span lines: keep one bounded line.
+        public static string Line(string s, int max)
+        {
+            var b = new StringBuilder(Math.Min(s.Length, max));
+            foreach (char c in s)
+            {
+                if (b.Length == max)
+                    break;
+                b.Append(Char.IsControl(c) ? ' ' : c);
+            }
+            return b.ToString();
         }
 
         // A Windows error with what failed: "Opening iPhone: Access is denied (5)".

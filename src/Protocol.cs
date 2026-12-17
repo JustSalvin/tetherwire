@@ -309,6 +309,7 @@ namespace Tetherwire
         static Lease Receive(Usb usb, byte[] tx, byte[] mac, byte[] id, Lease offer)
         {
             byte[] rx = new byte[Ncm.Limit];
+            int invalid = 0;
             var frames = new List<ArraySegment<byte>>(21);
             for (int attempt = 0; attempt < 2; attempt++)
             {
@@ -337,7 +338,8 @@ namespace Tetherwire
                     }
                     catch (InvalidDataException e)
                     {
-                        Log.Write("DHCP skipped an invalid USB block: " + e.Message);
+                        if (invalid++ < 3)
+                            Log.Write("DHCP skipped an invalid USB block: " + e.Message);
                         continue;
                     }
                     foreach (var f in frames)

@@ -12,14 +12,16 @@ namespace Tetherwire
         readonly ManualResetEvent idle = new ManualResetEvent(false), paused = new ManualResetEvent(false);
         readonly object sync = new object();
         readonly Thread worker;
-        readonly Func<bool> install;
+        readonly Func<bool> installDriver;
         readonly Action changed;
         volatile bool enabled = true, quit, watchDevices, sleeping, installing;
         volatile Session current;
         volatile Tuple<string, string> status = Tuple.Create("Starting", ""); // State and detail, read together
         volatile Target missingDriver; // The network interface while it does not use libusbK
         volatile string driverRequested; // The interface the user agreed to install the driver for
-        bool modeTried, denied;
+        bool modeTried, fresh; // fresh: Disable asked to forget the connection state
+        string denied; // The interface whose trust request the user declined
+        int errors; // Failures in a row, for the retry delay
         long missingSince; // When the iPhone was first seen without its network interface
         int revision;
         long onlineSince;
@@ -36,7 +38,7 @@ namespace Tetherwire
         // install runs on the worker after RequestDriver and returns true once the driver is installed.
         public DeviceMonitor(Func<bool> install, Action changed)
         {
-            this.install = install;
+            this.installDriver = install;
             this.changed = changed;
             worker = new Thread(Loop);
             worker.IsBackground = true;
@@ -58,8 +60,10 @@ namespace Tetherwire
         {
             lock (sync)
             {
-                if (enabled == on)
+                if (quit || enabled == on)
                     return;
+                if (!on)
+                    fresh = true; // Even if Enable follows before the worker sees Disable
                 if (on)
                 {
                     idle.Reset();
@@ -94,7 +98,7 @@ namespace Tetherwire
 
         public bool WaitForIdle()
         {
-            return idle.WaitOne(10000);
+            return !quit && idle.WaitOne(10000);
         }
 
         // The user agreed to install the driver for this interface: an answer about another iPhone, or given after
@@ -113,14 +117,16 @@ namespace Tetherwire
 
         public void Quit()
         {
+            bool install;
             lock (sync)
             {
                 quit = true;
                 revision++;
                 SessionStop.Stop = true;
                 wake.Set();
+                install = installing; // Starts only under this lock, and not after quit
             }
-            if (worker.Join(installing ? Timeout.Infinite : 10000)) // Windows cannot cancel a driver installation
+            if (worker.Join(install ? Timeout.Infinite : 10000)) // Windows cannot cancel a driver installation
             {
                 wake.Dispose();
                 idle.Dispose();
@@ -128,14 +134,28 @@ namespace Tetherwire
             }
         }
 
+        // The connection state that a new iPhone, or Enable, starts without.
+        void Forget()
+        {
+            modeTried = false;
+            missingSince = 0;
+            denied = null;
+            driverRequested = null;
+            errors = 0; // Quick retries again
+        }
+
         // States the tray reacts to.
         public const string Waiting = "Waiting for iPhone", Connected = "Connected", Retrying = "Retrying in ",
                             TrustComputer = "Trust this computer", Unlock = "Unlock your iPhone",
                             TurnOnHotspot = "Turn on Personal Hotspot", DriverRequired = "Driver required";
-        const string Enabling = "Enabling USB tethering";
+        const string Enabling = "Enabling USB tethering", Declined = "Trust request declined",
+                     Unavailable = "iPhone connected, hotspot unavailable",
+                     UnavailableDetail = "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.";
+        internal const string Replug = "Disconnect and reconnect your iPhone to try again.";
 
         void Show(string s, string d)
         {
+            d = Log.Line(d, 300); // Errors can quote what the device sent
             if (status.Item1 == s && status.Item2 == d)
                 return;
             status = Tuple.Create(s, d);
@@ -175,7 +195,6 @@ namespace Tetherwire
             {
                 Log.Write("USB restore failed: " + Log.Describe(e));
             }
-            int errors = 0;
             while (true)
             {
                 int rev;
@@ -186,6 +205,11 @@ namespace Tetherwire
                         return;
                     rev = revision;
                     active = enabled && !sleeping;
+                    if (fresh)
+                    {
+                        fresh = false;
+                        Forget();
+                    }
                     if (active)
                         SessionStop.Stop = false;
                     else
@@ -209,10 +233,6 @@ namespace Tetherwire
                 {
                     watchDevices = false;
                     missingDriver = null;
-                    modeTried = false;
-                    missingSince = 0;
-                    denied = false; // Enable is a fresh start
-                    driverRequested = null;
                     string note = "";
                     try
                     {
@@ -249,9 +269,7 @@ namespace Tetherwire
                         driverRequested = null;
                         if (!present)
                         {
-                            modeTried = false;
-                            denied = false;
-                            errors = 0; // The next iPhone starts with quick retries.
+                            Forget(); // The next iPhone starts afresh
                             Show(Waiting,
                                  "Connect your iPhone by USB, unlock it and turn on Personal Hotspot.");
                             // WM_DEVICECHANGE wakes the worker. Poll occasionally in case a notification was
@@ -304,15 +322,13 @@ namespace Tetherwire
                                                                   "interface. See the log for details.");
                                 break;
                             default:
-                                Show("iPhone connected, hotspot unavailable",
-                                     "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.");
+                                Show(Unavailable, UnavailableDetail);
                                 break;
                             }
                         }
                         else if (State == Enabling)
                         {
-                            Show("iPhone connected, hotspot unavailable",
-                                 "Unlock your iPhone, turn on Personal Hotspot and reconnect the cable.");
+                            Show(Unavailable, UnavailableDetail);
                         }
                         else
                             delay = 30;
@@ -320,15 +336,23 @@ namespace Tetherwire
                     else if (!t.IsLibusbK)
                     {
                         missingDriver = t;
-                        if (driverRequested == t.Id && !SessionStop.Stop)
+                        bool install;
+                        lock (sync) // Not after Disable, sleep or Exit, which Quit's wait relies on
+                        {
+                            install = driverRequested == t.Id && rev == revision && !quit;
+                            if (install)
+                            {
+                                driverRequested = null;
+                                installing = true;
+                            }
+                        }
+                        if (install)
                         {
                             watchDevices = false;
-                            driverRequested = null;
                             Show("Installing driver", "");
-                            installing = true;
                             try
                             {
-                                delay = install() ? 1 : 3;
+                                delay = installDriver() ? 1 : 3;
                             }
                             finally
                             {
@@ -345,10 +369,9 @@ namespace Tetherwire
                     else
                     {
                         missingDriver = null;
-                        if (denied)
+                        if (denied == t.Id)
                         {
-                            Show("Trust request declined",
-                                 "Disconnect and reconnect your iPhone to try again.");
+                            Show(Declined, Replug);
                             delay = 30;
                         }
                         else
@@ -363,7 +386,7 @@ namespace Tetherwire
                             }
                             catch (PairingDenied)
                             {
-                                denied = true;
+                                denied = t.Id;
                                 throw;
                             }
                             try
@@ -416,7 +439,7 @@ namespace Tetherwire
                                 Show("Connection lost", Log.Describe(e));
                                 Log.Write("Connection lost: " + Log.Describe(e));
                             }
-                            else if (!online && t != null && !Devices.IsPresent(t.Id))
+                            else if (t != null && !Devices.IsPresent(t.Id)) // Gone: no fault to slow down
                             {
                                 delay = 1;
                                 Show(Waiting, "");
@@ -425,7 +448,7 @@ namespace Tetherwire
                             else if (e is PairingDenied)
                             {
                                 delay = 30;
-                                Show("Trust request declined", "Disconnect and reconnect your iPhone to try again.");
+                                Show(Declined, Replug);
                             }
                             else if (e is HotspotOff)
                             {

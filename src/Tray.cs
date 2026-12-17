@@ -36,6 +36,13 @@ namespace Tetherwire
             {
                 if (!SetDefaultDllDirectories(0x800))
                     throw new Win32Exception();
+                // A crash still restores Apple's USB settings; otherwise they wait for the next start.
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+                AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+                {
+                    Log.Write("Crash: " + e.ExceptionObject);
+                    Tray.RestoreApple();
+                };
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
@@ -382,6 +389,7 @@ namespace Tetherwire
             Target t = monitor.MissingDriver;
             if (closing || asking || t == null)
                 return;
+            asked = DeviceMonitor.DriverRequired; // Asked from the menu too: not again on its own
             bool yes;
             asking = true; // The menu stays closed while the prompt is open.
             try
@@ -507,7 +515,7 @@ namespace Tetherwire
 
         // Restored USB settings take effect on the next cable connection.
         // The last restore: no USB change starts afterwards, even if the worker is still running.
-        static void RestoreApple()
+        internal static void RestoreApple()
         {
             try
             {

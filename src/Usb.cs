@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -555,10 +556,11 @@ namespace Tetherwire
                 pipe.Abort(input);
             // Drain pending operations before releasing pinned memory. Reads have no driver timeout: one that
             // survives the cancel completes when the device handle closes, and its buffer is released then.
+            var drain = Stopwatch.StartNew(); // One bound for all of them
             while (count > 0)
             {
                 Transfer s = slots[first];
-                if (!pipe.Wait(s, 5000))
+                if (!pipe.Wait(s, (int)Math.Max(0, 5000 - drain.ElapsedMilliseconds)))
                 {
                     Log.Write("USB transfers did not stop; " + count + " buffers stay with the driver until it completes them");
                     break;

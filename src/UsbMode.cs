@@ -292,10 +292,12 @@ namespace Tetherwire
                     var rest = Array.FindAll(filters, f => !Array.Exists(remove, r => Same(f, r)));
                     using (var p = dev.CreateSubKey("Device Parameters"))
                     {
-                        // An earlier backup holds the original list: Windows may have restored only part of it.
-                        bool backup = p.GetValue(saved) == null;
-                        if (backup)
-                            p.SetValue(saved, filters, RegistryValueKind.MultiString);
+                        // An earlier backup holds the original list (Windows may have restored only part of it);
+                        // add what was installed since.
+                        var earlier = p.GetValue(saved) as string[];
+                        bool backup = earlier == null;
+                        p.SetValue(saved, backup ? filters : Merge(earlier, filters, remove),
+                                   RegistryValueKind.MultiString);
                         try
                         {
                             if (rest.Length == 0)
@@ -317,11 +319,10 @@ namespace Tetherwire
             }
         }
 
-        // Put back the filters this app removed, in their original places. The current list decides the others:
-        // a filter another installer added or removed meanwhile stays as it is.
-        internal static void RestoreFilters(RegistryKey dev, string name, string[] original, string[] removed)
+        // The original list with the filters this app removes in their places; the current list decides the others,
+        // so a filter another installer added or removed meanwhile stays as it is.
+        internal static string[] Merge(string[] original, string[] current, string[] removed)
         {
-            var current = dev.GetValue(name) as string[] ?? new string[0];
             var result = new List<string>();
             foreach (string filter in original)
                 if (Array.Exists(removed, f => Same(f, filter)) || Array.Exists(current, f => Same(f, filter)))
@@ -329,7 +330,7 @@ namespace Tetherwire
             foreach (string filter in current)
                 if (!result.Exists(f => Same(f, filter)))
                     result.Add(filter);
-            dev.SetValue(name, result.ToArray(), RegistryValueKind.MultiString);
+            return result.ToArray();
         }
 
         // Restore each saved setting on its own: a failure keeps that backup for the next attempt and does not
@@ -409,7 +410,8 @@ namespace Tetherwire
                 var original = parameters.GetValue(saved) as string[];
                 if (original == null)
                     return 0;
-                RestoreFilters(dev, list, original, removed);
+                dev.SetValue(list, Merge(original, dev.GetValue(list) as string[] ?? new string[0], removed),
+                             RegistryValueKind.MultiString);
                 parameters.DeleteValue(saved);
                 return 1;
             };

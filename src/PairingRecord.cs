@@ -31,7 +31,7 @@ namespace Tetherwire
 
         static readonly X500DistinguishedName Empty = new X500DistinguishedName(new byte[] { 0x30, 0 });
         public string Udid, HostId, Buid;
-        public byte[] Root, Host, Device, Escrow;
+        public byte[] Root, Host, Device;
         byte[] identity; // Host PFX protected with machine-scoped DPAPI.
 
         public static bool ValidId(string s)
@@ -66,9 +66,6 @@ namespace Tetherwire
                 r.Host = (byte[])d["HostCertificate"];
                 r.Device = (byte[])d["DeviceCertificate"];
                 r.identity = (byte[])d["HostIdentity"];
-                object bag;
-                if (d.TryGetValue("EscrowBag", out bag))
-                    r.Escrow = bag as byte[];
                 // A host key this PC can no longer decrypt makes the record useless: pair again.
                 byte[] key = ProtectedData.Unprotect(r.identity, null, DataProtectionScope.LocalMachine);
                 Array.Clear(key, 0, key.Length);
@@ -99,8 +96,6 @@ namespace Tetherwire
             d["HostCertificate"] = Host;
             d["DeviceCertificate"] = Device;
             d["HostIdentity"] = identity;
-            if (Escrow != null)
-                d["EscrowBag"] = Escrow;
             Setup.PrepareDataFolder("pairing", false);
             string path = PathOf(Udid), tmp = Path.Combine(Folder, Path.GetRandomFileName());
             try
