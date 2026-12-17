@@ -368,11 +368,11 @@ namespace Tetherwire
                             }
                             else if (e is HotspotOff)
                             {
-                                // The user is about to turn the hotspot on and an attempt costs little: retry
-                                // often, log once.
+                                // The user is probably about to turn the hotspot on: retry often for a minute,
+                                // then as rarely as after other errors, in case the iPhone is only charging.
                                 if (errors++ == 0)
                                     Log.Write(e.Message);
-                                delay = 5;
+                                delay = errors <= 12 ? 5 : 30;
                                 Show(TurnOnHotspot, "On the iPhone, open Settings > Personal Hotspot and turn " +
                                                     "on Allow Others to Join.");
                             }
