@@ -4,7 +4,6 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
-using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Tetherwire;
@@ -515,6 +514,7 @@ static class Tests
         public readonly List<int> Lengths = new List<int>();
         public bool Complete = true;
         public int Aborts;
+        public ManualResetEvent Hold; // Set: writes stay pending until an abort
         public void Submit(Transfer s, bool input)
         {
             Lengths.Add(s.Count);
@@ -525,12 +525,20 @@ static class Tests
         }
         public int Finish(Transfer s, out int size)
         {
+            if (Hold != null)
+            {
+                Hold.WaitOne();
+                size = 0;
+                return 995; // Aborted
+            }
             size = s.Count;
             return 0;
         }
         public void Abort(bool input)
         {
             Aborts++;
+            if (Hold != null)
+                Hold.Set();
         }
     }
 
@@ -572,6 +580,58 @@ static class Tests
                 refused = true;
             }
             Check(refused && pipe.Lengths.Count == 1, "Writes refused after cancel");
+        }
+    }
+
+    // A stop ends a write blocked on a full queue, from the thread that requests the stop.
+    static void StopInterruptsWrites()
+    {
+        var pipe = new FakePipe { Hold = new ManualResetEvent(false) };
+        var frame = new byte[100];
+        using (var tx = new Transfers(pipe, false, 2, 1024))
+        {
+            tx.Write(frame, frame.Length);
+            tx.Write(frame, frame.Length);
+            Exception error = null;
+            var sender = new Thread(() =>
+            {
+                try
+                {
+                    tx.Write(frame, frame.Length);
+                }
+                catch (Exception e)
+                {
+                    error = e;
+                }
+            });
+            sender.Start();
+            bool blocked = !sender.Join(200);
+            using (SessionStop.Interrupt(tx.Cancel))
+                SessionStop.Stop = true;
+            bool ended = sender.Join(2000);
+            SessionStop.Stop = false;
+            Check(blocked && ended && error != null, "Stop ends a write blocked on a full queue");
+        }
+    }
+
+    // Only the filters the app removed come back; the current list decides the others.
+    static void FilterRestore()
+    {
+        string path = @"Software\Tetherwire-tests-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(path))
+            {
+                k.SetValue("UpperFilters", new[] { "Added" }, RegistryValueKind.MultiString);
+                UsbMode.RestoreFilters(k, "UpperFilters", new[] { "WUDFRd", "Uninstalled", "AppleKmdfFilter" },
+                                       new[] { "AppleKmdfFilter", "WUDFRd" });
+                Check(String.Join(",", (string[])k.GetValue("UpperFilters")) == "WUDFRd,AppleKmdfFilter,Added",
+                      "Only removed filters restored");
+            }
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(path, false);
         }
     }
 
@@ -678,7 +738,7 @@ static class Tests
         }
     }
 
-    // The data folder refuses a junction or a file in its place, before changing any permission.
+    // A data folder refuses a junction in its place.
     static void DataFolderLinks()
     {
         string root = Path.Combine(Path.GetTempPath(), "Tetherwire-tests-" + Guid.NewGuid().ToString("N"));
@@ -694,11 +754,7 @@ static class Tests
             mklink.StandardOutput.ReadToEnd();
             mklink.WaitForExit();
             Check(Directory.Exists(link), "Junction created for the test");
-            Check(Throws(() => Setup.Secure(link, false)), "Junction refused as data folder");
-            Check(Throws(() => Setup.Secure(file, false)), "File refused as data folder");
-            Check(!PairingRecord.WrittenByAdmin(Path.Combine(root, "missing.plist")), "Missing record");
-            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
-                Check(!PairingRecord.WrittenByAdmin(file), "Record written by a standard user ignored");
+            Check(Throws(() => Setup.PrepareFolder(link)), "Junction refused as data folder");
         }
         finally
         {
@@ -724,6 +780,8 @@ static class Tests
         Ipv6Refusals();
         PropertyLists();
         CancelledWrites();
+        StopInterruptsWrites();
+        FilterRestore();
         PropertyListDepth();
         DataFolderLinks();
         using (var key = new RSACng(2048))

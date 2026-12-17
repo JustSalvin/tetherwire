@@ -10,20 +10,59 @@ namespace Tetherwire
     {
         // Any thread can request cancellation. Only the monitor resets it between sessions.
         static readonly ManualResetEventSlim stopped = new ManualResetEventSlim(false, 0);
+        static readonly object gate = new object();
+        static Action interrupt;
+
         public static bool Stop
         {
             get { return stopped.IsSet; }
             set {
-                if (value)
+                lock (gate)
+                {
+                    if (!value)
+                    {
+                        stopped.Reset();
+                        return;
+                    }
                     stopped.Set();
-                else
-                    stopped.Reset();
+                    if (interrupt != null)
+                        interrupt();
+                }
             }
         }
 
         public static bool WaitForStop(int milliseconds)
         {
             return stopped.Wait(milliseconds);
+        }
+
+        // Until the result is disposed, a stop also runs action, at once if a stop was already requested. It ends
+        // waits on the device that would not notice Stop, from the thread that requests it. Disposing waits for a
+        // running action, so the caller can then release what the action uses.
+        public static IDisposable Interrupt(Action action)
+        {
+            lock (gate)
+            {
+                interrupt = action;
+                if (stopped.IsSet)
+                    action();
+            }
+            return new Registration(action);
+        }
+
+        sealed class Registration : IDisposable
+        {
+            readonly Action action;
+            public Registration(Action action)
+            {
+                this.action = action;
+            }
+            public void Dispose()
+            {
+                lock (gate)
+                    if (interrupt == action)
+                        interrupt = null;
+            }
         }
     }
 
@@ -60,6 +99,8 @@ namespace Tetherwire
 
         public static void Run(Target t, Action<string> stage, Action<Session> online)
         {
+            if (SessionStop.Stop)
+                throw new OperationCanceledException(); // Pairing ends quietly when it is interrupted
             Tunnel.CheckNetwork();
             stage("Requesting an address");
             using (var usb = new Usb(t))
@@ -107,6 +148,9 @@ namespace Tetherwire
 
         void Loop(Transfers reader, Action<Session> online)
         {
+            // A stop cancels the USB send queue at once: a thread waiting for room in it may hold the writer lock
+            // that the receive loop needs before it can notice the stop.
+            var cancel = SessionStop.Interrupt(queue.Cancel);
             var control = new Thread(() => Guard(() => Control(online)));
             control.IsBackground = true;
             control.Name = "Session monitor";
@@ -126,15 +170,15 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                Interlocked.CompareExchange(ref failure, e, null);
+                Interlocked.CompareExchange(ref failure, SessionStop.Stop ? new OperationCanceledException() : e, null);
             }
             finally
             {
-                SessionStop.Stop = true;
                 Interlocked.CompareExchange(ref failure, new OperationCanceledException(), null);
-                queue.Cancel(); // Threads waiting for a full USB queue fail now instead of after every write.
+                SessionStop.Stop = true;
                 control.Join();
                 sender.Join();
+                cancel.Dispose();
             }
             Log.Write("Session ended. " + Health());
             if (!(failure is OperationCanceledException))
@@ -148,7 +192,8 @@ namespace Tetherwire
             }
             catch (Exception e)
             {
-                Interlocked.CompareExchange(ref failure, e, null);
+                // Writes cancelled by a stop fail too: they are not the cause.
+                Interlocked.CompareExchange(ref failure, SessionStop.Stop ? new OperationCanceledException() : e, null);
                 SessionStop.Stop = true;
             }
         }

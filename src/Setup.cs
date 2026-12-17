@@ -17,7 +17,7 @@ using Microsoft.Win32;
 
 namespace Tetherwire
 {
-    // Embedded files, the protected data folder, the driver and its certificate, and start at sign-in.
+    // Embedded files, the data folders, the driver and its certificate, and start at sign-in.
     static class Setup
     {
         public static readonly string Folder =
@@ -78,55 +78,26 @@ namespace Tetherwire
             File.WriteAllBytes(path, data);
         }
 
-        // %ProgramData%\Tetherwire holds pairing records and logs. Standard users can create folders in
-        // %ProgramData%, so the app takes over any folder it finds there: Administrators own it, only
-        // Administrators and SYSTEM can change it, and a link to another folder is refused. Users can open it to
-        // reach the logs; the pairing folder sets its own permissions without them.
-        public static readonly string DataFolder =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), App.Title);
-
+        // Pairing records and logs live in %ProgramFiles%\Tetherwire with the native components. Only
+        // administrators can create anything there, so nothing a standard user prepared in advance is used. Users
+        // can read the logs; the pairing folder is limited to Administrators and SYSTEM.
         public static void PrepareDataFolder(string name, bool usersRead)
         {
-            string dir = Path.Combine(DataFolder, name);
-            Secure(DataFolder, true);
-            Secure(dir, usersRead);
-        }
-
-        internal static void Secure(string dir, bool usersRead)
-        {
+            PrepareFolder(Folder);
+            string dir = Path.Combine(Folder, name);
+            PrepareFolder(dir);
+            if (usersRead)
+                return;
             var acl = new DirectorySecurity();
             acl.SetAccessRuleProtection(true, false);
-            acl.SetOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
-            foreach (var sid in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid,
-                                        WellKnownSidType.BuiltinUsersSid })
-                if (sid != WellKnownSidType.BuiltinUsersSid || usersRead)
-                    acl.AddAccessRule(new FileSystemAccessRule(
-                        new SecurityIdentifier(sid, null),
-                        sid == WellKnownSidType.BuiltinUsersSid ? FileSystemRights.ReadAndExecute
-                                                                : FileSystemRights.FullControl,
-                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
-                        AccessControlType.Allow));
-            FileAttributes attributes;
-            try
-            {
-                attributes = File.GetAttributes(dir); // The link itself, even when its target is missing
-            }
-            catch (FileNotFoundException)
-            {
-                Directory.CreateDirectory(dir, acl);
-                return;
-            }
-            catch (DirectoryNotFoundException)
-            {
-                Directory.CreateDirectory(dir, acl);
-                return;
-            }
-            if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
-                throw new IOException("Refusing to use " + dir + ": it is a link or a file.");
+            foreach (var sid in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid })
+                acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid, null), FileSystemRights.FullControl,
+                                                           InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                                                           PropagationFlags.None, AccessControlType.Allow));
             Directory.SetAccessControl(dir, acl);
         }
 
-        static void PrepareFolder(string dir)
+        internal static void PrepareFolder(string dir)
         {
             Directory.CreateDirectory(dir);
             if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
@@ -197,7 +168,10 @@ namespace Tetherwire
             }
             catch
             {
-                RemoveOwnedCertificates(added, new StringBuilder());
+                var rollback = new StringBuilder();
+                RemoveOwnedCertificates(added, rollback);
+                if (rollback.Length > 0)
+                    Log.Write("Undoing the certificate: " + rollback.ToString().Replace(Environment.NewLine, " "));
                 throw;
             }
             Log.Write("Driver installed" + (reboot ? ". Restart required" : ""));
@@ -278,8 +252,15 @@ namespace Tetherwire
                 report.AppendLine("No libusbK driver found for the iPhone.");
             if (removed)
                 RemoveOwnedCertificates(new[] { StoreName.Root, StoreName.TrustedPublisher }, report);
-            if (UsbMode.Reset() > 0)
-                report.AppendLine("Restored saved iPhone USB settings.");
+            try
+            {
+                if (UsbMode.Reset() > 0)
+                    report.AppendLine("Restored saved iPhone USB settings.");
+            }
+            catch (Exception e)
+            {
+                report.AppendLine("Could not restore the saved iPhone USB settings: " + Log.Describe(e));
+            }
             Log.Write("Driver removal: " + report.ToString().Replace(Environment.NewLine, " "));
             return report.ToString();
         }
@@ -307,6 +288,11 @@ namespace Tetherwire
                         report.AppendLine("Removed certificate from " + name + ".");
                     }
                     File.Delete(marker);
+                }
+                catch (Exception e)
+                {
+                    // The marker stays for the next removal; try the other store.
+                    report.AppendLine("Could not remove the certificate from " + name + ": " + Log.Describe(e));
                 }
                 finally
                 {

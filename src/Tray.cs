@@ -106,7 +106,7 @@ namespace Tetherwire
         readonly NotifyIcon icon = new NotifyIcon();
         readonly TrayMenu menu;
         readonly TrayMenu.Item status, detail, speed, toggle, driver, autostart, options, exit;
-        bool menuOpen, asking; // asking: a prompt from the worker is open
+        bool menuOpen, asking; // asking: the driver prompt is open
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         readonly DeviceWindow ui = new DeviceWindow();
         readonly DeviceMonitor monitor;
@@ -283,6 +283,7 @@ namespace Tetherwire
                 menuOpen = false;
                 tick.Stop();
                 lastSession = null;
+                StateChanged(); // A request that came while the menu was open
             }
         }
 
@@ -347,10 +348,10 @@ namespace Tetherwire
             // Show each request once until the iPhone connects or goes away: retries pass through other states.
             if (on || s == DeviceMonitor.Waiting)
                 asked = null;
-            else if (s != asked && s == DeviceMonitor.DriverRequired)
+            else if (s != asked && s == DeviceMonitor.DriverRequired && !menuOpen) // Asked once the menu closes
             {
                 asked = s;
-                ui.BeginInvoke(new Action(AskDriver)); // After this refresh, outside the caller's menu or timer
+                ui.BeginInvoke(new Action(AskDriver)); // After this refresh returns
             }
             else if (s != asked && d.Length > 0 &&
                      (s == DeviceMonitor.TrustComputer || s == DeviceMonitor.Unlock || s == DeviceMonitor.TurnOnHotspot))
@@ -378,8 +379,8 @@ namespace Tetherwire
         // Asked once when the worker finds the wrong driver, and from the menu. The worker installs.
         void AskDriver()
         {
-            string name = monitor.MissingDriver;
-            if (closing || asking || name == null)
+            Target t = monitor.MissingDriver;
+            if (closing || asking || t == null)
                 return;
             bool yes;
             asking = true; // The menu stays closed while the prompt is open.
@@ -390,7 +391,7 @@ namespace Tetherwire
                                      "Windows will make these changes.\n" +
                                      "- Trust the driver certificate created by Zadig in the machine-wide Root " +
                                      "and Trusted Publishers stores.\n" +
-                                     "- Switch the iPhone network interface from \"" + name +
+                                     "- Switch the iPhone network interface from \"" + t.DriverName +
                                      "\" to libusbK.\n" +
                                      ("- Apple USB tethering will be unavailable until you remove this " +
                                       "driver.\n\n") +
@@ -403,12 +404,12 @@ namespace Tetherwire
                 asking = false;
             }
             if (yes)
-                monitor.RequestDriver();
+                monitor.RequestDriver(t);
             else
                 Log.Write("User declined driver installation.");
         }
 
-        bool InstallDriver(Target t)
+        bool InstallDriver()
         {
             try
             {
@@ -491,8 +492,12 @@ namespace Tetherwire
             try
             {
                 Log.Write("Log opened");
-                Process.Start(
-                    new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"), "\"" + Log.Path + "\"") { UseShellExecute = false });
+                if (!Log.Ready)
+                    throw new IOException("The log folder is unavailable.");
+                // Explorer hands the file to the desktop shell, which opens it without administrator rights.
+                Process.Start(new ProcessStartInfo(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    "\"" + Log.Path + "\"") { UseShellExecute = false });
             }
             catch (Exception e)
             {

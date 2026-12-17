@@ -13,27 +13,9 @@ namespace Tetherwire
     sealed class PairingRecord
     {
         // Only administrators and SYSTEM can access machine-wide records.
-        static readonly string Folder = Path.Combine(Setup.DataFolder, "pairing");
+        static readonly string Folder = Path.Combine(Setup.Folder, "pairing");
         static readonly SecurityIdentifier Administrators =
             new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-
-        // Standard users can create folders in %ProgramData%: use a record there only if an administrator or
-        // SYSTEM owns it. Save sets the owner, whatever the Windows default owner policy.
-        internal static bool WrittenByAdmin(string path)
-        {
-            try
-            {
-                if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    return false;
-                var owner = File.GetAccessControl(path, AccessControlSections.Owner)
-                                .GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-                return owner != null && (owner == Administrators || owner.IsWellKnown(WellKnownSidType.LocalSystemSid));
-            }
-            catch (Exception)
-            {
-                return false; // Unreadable: pair again rather than fail every attempt
-            }
-        }
 
         // Only administrators and SYSTEM may read a record: machine-scoped DPAPI opens its host key for anyone
         // who can read the file. Set on every load and save, so permissions a restored copy brought are dropped.
@@ -72,7 +54,7 @@ namespace Tetherwire
             var r = new PairingRecord { Udid = udid };
             Setup.PrepareDataFolder("pairing", false);
             string path = PathOf(udid);
-            if (!WrittenByAdmin(path))
+            if (!File.Exists(path))
                 return null;
             Restrict(path); // Failing here is not a damaged record: let the error show
             try
@@ -125,9 +107,6 @@ namespace Tetherwire
             {
                 File.WriteAllBytes(tmp, Plist.Write(d));
                 Restrict(tmp);
-                // Replacing keeps the old file's owner: drop a file someone else left in the folder first.
-                if (File.Exists(path) && !WrittenByAdmin(path))
-                    File.Delete(path);
                 if (File.Exists(path))
                 {
                     Restrict(path); // Replacing keeps the old file's permissions

@@ -164,7 +164,10 @@ namespace Tetherwire
                 }
                 if (udp.Allow(key, true, now, Keep))
                     return true;
-                return !error && localPorts.Allow(port, true, now, Keep);
+                if (error || !localPorts.Allow(port, true, now, Keep))
+                    return false;
+                peers.Allow(peer, false, now, Keep); // A reply from another peer: let its later fragments in
+                return true;
             }
         }
 

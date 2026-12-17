@@ -312,6 +312,8 @@ namespace Tetherwire
             var frames = new List<ArraySegment<byte>>(21);
             for (int attempt = 0; attempt < 2; attempt++)
             {
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException();
                 try
                 {
                     usb.Send(tx);

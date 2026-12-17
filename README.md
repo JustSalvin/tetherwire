@@ -47,10 +47,11 @@ the app. Both **Disable** and **Exit** leave the libusbK driver installed.
 | USB configuration | If the iPhone network interface is missing, the app may switch the USB configuration and suspend Apple's filter on the iPhone device. If Apple Mobile Device Service is not running or cannot see the iPhone, the app may suspend Apple's filters on the pairing interface. It saves the previous settings and restores them on Disable, Exit and the next start. Reconnecting the cable applies the restored settings. |
 | Network | The first session installs the Wintun network driver, which stays in the Windows driver store. During a session the app adds a low-metric default route and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. |
 | Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\Tetherwire` and registers an elevated scheduled task named `Tetherwire` followed by your user's SID. Toggle it off to remove the task. |
-| Local files | Native components are extracted to `%ProgramFiles%\Tetherwire` as needed. Pairing records and logs are stored in `%ProgramData%\Tetherwire`, which only administrators can change. Windows DPAPI protects the host private key. |
+| Local files | Native components are extracted to `%ProgramFiles%\Tetherwire` as needed. Pairing records and logs are stored there too, in `pairing` (administrators only) and `logs`. Windows DPAPI protects the host private key. |
 
-The tunnel carries public IPv4 traffic. It rejects private destinations and
-tracks connections initiated by the PC. When possible, it also installs an IPv6
+The tunnel carries public IPv4 traffic: TCP, UDP and ICMP echo. It rejects
+private destinations and other protocols, such as the ESP and GRE some VPNs use,
+and tracks connections initiated by the PC. When possible, it also installs an IPv6
 default route to reject IPv6 locally so applications can fall back to IPv4.
 IPv6-only services may be unreachable.
 
@@ -60,7 +61,8 @@ With the iPhone connected, choose **Options → Remove iPhone driver...** and
 confirm. The app stops tethering, checks the installed driver package and
 reports what it removed. It only removes certificate entries it recorded adding.
 Unplug and reconnect the phone so Windows can bind the Apple driver if available.
-This keeps pairing records and logs on the PC.
+This keeps pairing records and logs on the PC. Windows keeps the libusbK files the driver
+package copied to System32 and SysWOW64.
 
 ## Troubleshooting
 
@@ -75,7 +77,7 @@ This keeps pairing records and logs on the PC.
 - **Apple Devices cannot see the iPhone** — Make sure Apple Mobile Device Service
   is running. Otherwise choose **Disable**, then reconnect the cable. To use Apple's USB networking again, follow the removal steps above.
 - **Still stuck** — Choose **Options → Open log**. The log lives at
-  `%ProgramData%\Tetherwire\logs\Tetherwire.log`. Redact device IDs and personal
+  `%ProgramFiles%\Tetherwire\logs\Tetherwire.log`. Redact device IDs and personal
   paths before sharing excerpts. Never upload pairing records.
 
 ## Build from source

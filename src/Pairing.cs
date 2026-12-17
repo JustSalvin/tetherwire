@@ -8,7 +8,6 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Xml;
-using Microsoft.Win32;
 
 namespace Tetherwire
 {
@@ -75,10 +74,18 @@ namespace Tetherwire
             return d;
         }
 
+        // A string from the iPhone, short and on one line: it goes to the log and the tray.
         static string Str(Dictionary<string, object> d, string key)
         {
             object v;
-            return d.TryGetValue(key, out v) ? v as string : null;
+            var s = d.TryGetValue(key, out v) ? v as string : null;
+            if (s == null)
+                return null;
+            var b = new StringBuilder(Math.Min(s.Length, 200));
+            foreach (char c in s)
+                if (b.Length < 200)
+                    b.Append(Char.IsControl(c) ? ' ' : c);
+            return b.ToString();
         }
 
         // Prefer Apple Mobile Device Service, which owns interface 1 while it runs: this leaves Apple's
@@ -100,7 +107,8 @@ namespace Tetherwire
                     if (service != null)
                     {
                         Log.Write("Pairing through Apple Mobile Device Service");
-                        Activate(service, show);
+                        using (SessionStop.Interrupt(service.Close)) // Its reads wait up to 5 s each
+                            Activate(service, show);
                         return null;
                     }
                 }
@@ -301,21 +309,26 @@ namespace Tetherwire
             Buffer.BlockCopy(x, 0, b, 4, x.Length);
             s.Write(b, 0, b.Length);
             s.Flush();
-            byte[] head = Exactly(s, 4);
+            var deadline = DateTime.UtcNow.AddSeconds(30); // A device that trickles bytes cannot hold the worker
+            byte[] head = Exactly(s, 4, deadline);
             int len = Bytes.U32(head, 0);
             if (len <= 0 || len > 1 << 20)
                 throw new IOException("Invalid lockdown response.");
-            return Plist.Read(Exactly(s, len));
+            return Plist.Read(Exactly(s, len, deadline));
         }
 
-        internal static byte[] Exactly(Stream s, int n)
+        internal static byte[] Exactly(Stream s, int n, DateTime deadline)
         {
             var b = new byte[n];
             for (int got = 0; got < n;)
             {
+                if (SessionStop.Stop)
+                    throw new OperationCanceledException();
+                if (DateTime.UtcNow > deadline)
+                    throw new TimeoutException("The iPhone answered too slowly.");
                 int r = s.Read(b, got, n - got);
                 if (r <= 0)
-                    throw new IOException("The iPhone closed the connection.");
+                    throw new IOException("The connection to the iPhone closed.");
                 got += r;
             }
             return b;

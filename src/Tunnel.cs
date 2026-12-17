@@ -98,15 +98,10 @@ namespace Tetherwire
                     continue;
                 foreach (var u in nic.GetIPProperties().UnicastAddresses)
                 {
+                    // A wider network that includes it (a 172.16.0.0/12 virtual switch or VPN) is fine: the
+                    // tunnel's /28 route is more specific.
                     var ip = u.Address.GetAddressBytes();
-                    if (ip.Length != 4)
-                        continue;
-                    byte[] m = u.IPv4Mask.GetAddressBytes();
-                    bool conflict = true;
-                    for (int i = 0; i < 4; i++)
-                        if (((ip[i] ^ Lease.Phone[i]) & m[i]) != 0)
-                            conflict = false;
-                    if (Lease.Local(ip) || conflict)
+                    if (ip.Length == 4 && Lease.Local(ip))
                         throw new IOException("This PC is already connected to the hotspot through \"" +
                                               nic.Name + "\". Disconnect it and try again.");
                 }
@@ -151,7 +146,8 @@ namespace Tetherwire
             return Handle(CreateRandom(App.Title, App.Title, IntPtr.Zero), "Creating network adapter");
         }
 
-        // Routes and interface settings are configured once the adapter exists, before it gets the leased address.
+        // The interface settings (metric, MTU, address detection) are set once the adapter exists, before it gets
+        // the leased address.
         public void Open(Lease lease)
         {
             if (SessionStop.Stop)

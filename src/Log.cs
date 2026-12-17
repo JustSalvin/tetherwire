@@ -5,14 +5,16 @@ using System.Text;
 
 namespace Tetherwire
 {
-    // Rotate the local diagnostic log. Never log packet contents. The log lives in the protected data folder:
-    // in the user's profile, any program of that user could redirect the folder and make this elevated
-    // process delete or move other files when it rotates the log.
+    // Rotate the local diagnostic log. Never log packet contents. The log lives where only administrators can
+    // change anything: in a folder a user controls, a link could make this elevated process write, delete or move
+    // other files.
     static class Log
     {
         static readonly object gate = new object();
-        public static readonly string Path = System.IO.Path.Combine(Setup.DataFolder, "logs", App.Title + ".log");
+        public static readonly string Path = System.IO.Path.Combine(Setup.Folder, "logs", App.Title + ".log");
         static int folder; // 0 not prepared yet, 1 ready, -1 unusable
+
+        public static bool Ready { get { lock (gate) return folder > 0; } }
         public static void Write(string text)
         {
             try

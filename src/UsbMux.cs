@@ -415,8 +415,8 @@ namespace Tetherwire
     {
         const int Port = 27015;
 
-        // A stream to a port on the iPhone with this serial number. Null if the service is not running, is not
-        // Apple's, or does not list the iPhone within waitMs: the caller then uses WinUSB. Throws IOException
+        // A stream to a port on the iPhone with this serial number. Null if the service is not running, does not run
+        // from Program Files, or does not list the iPhone within waitMs: the caller then uses WinUSB. Throws IOException
         // if the service fails while it runs: retry later instead of taking interface 1 from it.
         public static Stream Connect(string serial, ushort port, int waitMs)
         {
@@ -595,11 +595,12 @@ namespace Tetherwire
 
         internal static Dictionary<string, object> Read(Stream s)
         {
-            byte[] h = Lockdown.Exactly(s, 16);
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            byte[] h = Lockdown.Exactly(s, 16, deadline);
             int len = BitConverter.ToInt32(h, 0);
             if (len <= 16 || len > 1 << 20 || BitConverter.ToInt32(h, 8) != 8)
                 throw new IOException("Invalid reply.");
-            return Plist.Read(Lockdown.Exactly(s, len - 16));
+            return Plist.Read(Lockdown.Exactly(s, len - 16, deadline));
         }
 
         // The USB entry whose serial number matches the iPhone's USB serial (the service adds a dash).

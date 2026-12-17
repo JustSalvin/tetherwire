@@ -12,12 +12,13 @@ namespace Tetherwire
         readonly ManualResetEvent idle = new ManualResetEvent(false), paused = new ManualResetEvent(false);
         readonly object sync = new object();
         readonly Thread worker;
-        readonly Func<Target, bool> install;
+        readonly Func<bool> install;
         readonly Action changed;
-        volatile bool enabled = true, quit, driverRequested, watchDevices, sleeping;
+        volatile bool enabled = true, quit, watchDevices, sleeping, installing;
         volatile Session current;
         volatile Tuple<string, string> status = Tuple.Create("Starting", ""); // State and detail, read together
-        volatile string missingDriver; // The driver on the network interface when it is not libusbK
+        volatile Target missingDriver; // The network interface while it does not use libusbK
+        volatile string driverRequested; // The interface the user agreed to install the driver for
         bool modeTried, denied;
         long missingSince; // When the iPhone was first seen without its network interface
         int revision;
@@ -30,10 +31,10 @@ namespace Tetherwire
 
         public Session Current { get { return current; } }
 
-        public string MissingDriver { get { return missingDriver; } }
+        public Target MissingDriver { get { return missingDriver; } }
 
         // install runs on the worker after RequestDriver and returns true once the driver is installed.
-        public DeviceMonitor(Func<Target, bool> install, Action changed)
+        public DeviceMonitor(Func<bool> install, Action changed)
         {
             this.install = install;
             this.changed = changed;
@@ -96,14 +97,16 @@ namespace Tetherwire
             return idle.WaitOne(10000);
         }
 
-        // The user agreed to install the driver for the iPhone connected now.
-        public void RequestDriver()
+        // The user agreed to install the driver for this interface: an answer about another iPhone, or given after
+        // Disable, does not count.
+        public void RequestDriver(Target t)
         {
             lock (sync)
             {
-                if (!enabled || quit || missingDriver == null)
+                var missing = missingDriver;
+                if (!enabled || quit || missing == null || missing.Id != t.Id)
                     return;
-                driverRequested = true;
+                driverRequested = t.Id;
                 wake.Set();
             }
         }
@@ -117,7 +120,7 @@ namespace Tetherwire
                 SessionStop.Stop = true;
                 wake.Set();
             }
-            if (worker.Join(10000))
+            if (worker.Join(installing ? Timeout.Infinite : 10000)) // Windows cannot cancel a driver installation
             {
                 wake.Dispose();
                 idle.Dispose();
@@ -137,6 +140,25 @@ namespace Tetherwire
                 return;
             status = Tuple.Create(s, d);
             changed();
+        }
+
+        // Wait for the delay or a wake-up. After an error (backoff), device notifications end the wait only if the
+        // interface that failed is gone, so that our own adapter's notifications cannot turn a recurring fault into
+        // a quick loop. Commands always end it.
+        void Wait(int seconds, bool backoff, string id, int rev)
+        {
+            long until = Stopwatch.GetTimestamp() + seconds * Stopwatch.Frequency;
+            for (;;)
+            {
+                long left = (until - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency;
+                if (left <= 0 || !wake.WaitOne((int)left) || !backoff)
+                    return;
+                lock (sync)
+                    if (quit || rev != revision || driverRequested != null)
+                        return;
+                if (id != null && !Devices.IsPresent(id))
+                    return;
+            }
         }
 
         void Loop()
@@ -180,6 +202,7 @@ namespace Tetherwire
                     paused.Reset();
                     // The iPhone may come back without its network interface: allow a new attempt.
                     modeTried = false;
+                    missingSince = 0;
                     continue;
                 }
                 if (!active)
@@ -187,7 +210,9 @@ namespace Tetherwire
                     watchDevices = false;
                     missingDriver = null;
                     modeTried = false;
-                    driverRequested = false;
+                    missingSince = 0;
+                    denied = false; // Enable is a fresh start
+                    driverRequested = null;
                     string note = "";
                     try
                     {
@@ -209,6 +234,7 @@ namespace Tetherwire
                     continue;
                 }
                 int delay = 2;
+                bool backoff = false; // After an error
                 Target t = null;
                 try
                 {
@@ -220,7 +246,7 @@ namespace Tetherwire
                     if (t == null)
                     {
                         missingDriver = null;
-                        driverRequested = false;
+                        driverRequested = null;
                         if (!present)
                         {
                             modeTried = false;
@@ -293,13 +319,21 @@ namespace Tetherwire
                     }
                     else if (!t.IsLibusbK)
                     {
-                        missingDriver = t.DriverName;
-                        if (driverRequested)
+                        missingDriver = t;
+                        if (driverRequested == t.Id && !SessionStop.Stop)
                         {
                             watchDevices = false;
-                            driverRequested = false;
+                            driverRequested = null;
                             Show("Installing driver", "");
-                            delay = install(t) ? 1 : 3;
+                            installing = true;
+                            try
+                            {
+                                delay = install() ? 1 : 3;
+                            }
+                            finally
+                            {
+                                installing = false;
+                            }
                         }
                         else
                         {
@@ -362,7 +396,10 @@ namespace Tetherwire
                 }
                 catch (Exception e)
                 {
-                    watchDevices = false;
+                    // Keep watching during the delay: if the iPhone goes away, say so at once, and a replug after a
+                    // declined trust request is noticed. Other notifications do not end the delay (see below).
+                    watchDevices = true;
+                    backoff = true;
                     lock (sync)
                     {
                         if (!quit && rev == revision)
@@ -384,6 +421,11 @@ namespace Tetherwire
                                 delay = 1;
                                 Show(Waiting, "");
                                 Log.Write("iPhone disconnected");
+                            }
+                            else if (e is PairingDenied)
+                            {
+                                delay = 30;
+                                Show("Trust request declined", "Disconnect and reconnect your iPhone to try again.");
                             }
                             else if (e is HotspotOff)
                             {
@@ -417,7 +459,7 @@ namespace Tetherwire
                 }
                 if (quit)
                     return;
-                wake.WaitOne(delay * 1000);
+                Wait(delay, backoff, t == null ? null : t.Id, rev);
             }
         }
     }
