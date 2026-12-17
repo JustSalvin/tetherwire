@@ -419,9 +419,47 @@ static class Tests
         return request.CreateSelfSigned(now.AddMinutes(-1), now.AddMinutes(1));
     }
 
+    // Records submitted OUT transfers and completes each one in full.
+    sealed class FakePipe : IAsyncPipe
+    {
+        public readonly List<int> Lengths = new List<int>();
+        public void Submit(Transfer s, bool input)
+        {
+            Lengths.Add(s.Count);
+        }
+        public int Finish(Transfer s, out int size, bool wait)
+        {
+            size = s.Count;
+            return 0;
+        }
+        public void Abort(bool input) {}
+    }
+
+    static void ZeroLengthPackets()
+    {
+        var pipe = new FakePipe();
+        var frame = new byte[1514];
+        using (var tx = new Transfers(pipe, false, 2, 1024))
+        {
+            foreach (int len in new[] { 1023, 1024, 1025, 1514, 14 })
+                tx.Write(frame, len);
+            tx.Flush();
+        }
+        Check(String.Join(",", pipe.Lengths) == "1023,1024,0,1025,1514,14", "Zero-length write after 1024 bytes");
+        pipe.Lengths.Clear();
+        using (var tx = new Transfers(pipe, false, 2, 512))
+        {
+            tx.Write(frame, 512);
+            tx.Write(frame, 1024);
+            tx.Flush();
+        }
+        Check(String.Join(",", pipe.Lengths) == "512,0,1024,0", "Zero-length writes for 512-byte packets");
+    }
+
     static void Main()
     {
         Acknowledgements();
+        ZeroLengthPackets();
         Frames();
         Filtering();
         DhcpReplies();

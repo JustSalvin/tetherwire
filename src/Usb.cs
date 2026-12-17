@@ -185,6 +185,7 @@ namespace IPhoneUsb
         SafeFileHandle file;
         IntPtr h;
         byte input, output, prev;
+        public int OutputPacketSize { get; private set; }
         bool switched;
         const uint RawIo = 0x07;
         bool restoreWritePolicy;
@@ -226,9 +227,10 @@ namespace IPhoneUsb
                         if (output != 0)
                             throw new InvalidDataException("Multiple output endpoints");
                         output = p.Id;
+                        OutputPacketSize = p.Max;
                     }
                 }
-                if (input == 0 || output == 0)
+                if (input == 0 || output == 0 || OutputPacketSize < 8)
                     throw new InvalidDataException("Missing bulk endpoints");
                 Check(UsbK_GetCurrentAlternateSetting(h, out prev), "Reading USB configuration");
                 Timeout(0, 2000);
@@ -424,7 +426,7 @@ namespace IPhoneUsb
 
         public void Prepare(int n)
         {
-            if (Active || n <= 0 || n > Data.Length)
+            if (Active || n < 0 || n > Data.Length)
                 throw new InvalidOperationException("Invalid USB buffer state.");
             Count = n;
             ov[0] = ov[1] = ov[2] = 0;
@@ -449,17 +451,22 @@ namespace IPhoneUsb
         readonly IAsyncPipe pipe;
         readonly Transfer[] slots;
         readonly bool input;
+        readonly int packet;
         int first, count;
         Transfer spare;
         bool closed;
         public int Depth { get { return slots.Length; } }
 
-        public Transfers(IAsyncPipe io, bool read, int depth)
+        // packetSize is the OUT endpoint's maximum packet size. Use 0 for reads.
+        public Transfers(IAsyncPipe io, bool read, int depth, int packetSize)
         {
             if (depth < 1 || depth > 32)
                 throw new ArgumentOutOfRangeException("depth");
+            if (!read && packetSize < 8)
+                throw new ArgumentOutOfRangeException("packetSize");
             pipe = io;
             input = read;
+            packet = packetSize;
             slots = new Transfer[depth];
             try
             {
@@ -504,10 +511,20 @@ namespace IPhoneUsb
             return n;
         }
 
+        // The iPhone ends a frame at a short USB packet. A frame that fills whole packets needs a
+        // zero-length write after it, or the iPhone joins it to the next frame and drops both.
+        // libusbK ignores SHORT_PACKET_TERMINATE when RAW_IO is on, so send it explicitly.
         public void Write(byte[] data, int len)
         {
             if (closed || input || len < 14 || len > 1514)
                 throw new InvalidOperationException("Invalid USB write.");
+            Queue(data, len);
+            if (len % packet == 0)
+                Queue(data, 0);
+        }
+
+        void Queue(byte[] data, int len)
+        {
             while (count >= Depth)
                 End(slots[first]);
             Start(data, len);

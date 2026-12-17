@@ -76,8 +76,8 @@ namespace IPhoneUsb
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();
                     usb.EnableParallelWrites();
-                    using (var tx = new Transfers(usb, false, 32))
-                    using (var rx = new Transfers(usb, true, 16))
+                    using (var tx = new Transfers(usb, false, 32, usb.OutputPacketSize))
+                    using (var rx = new Transfers(usb, true, 16, 0))
                     {
                         new Session(tun, lease, t.Id, tx).Loop(rx, online);
                     }
