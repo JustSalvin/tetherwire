@@ -69,19 +69,19 @@ namespace IPhoneUsb
                 cleaned = now;
                 if (entries.Count < Capacity)
                     return;
-                // Evict the oldest eighth of a full table.
+                // Evict the oldest eighth of a full table: exactly an eighth, even when many flows share
+                // the same clock tick.
+                var keys = new ulong[entries.Count];
                 var ages = new uint[entries.Count];
                 int i = 0;
                 foreach (var pair in entries)
+                {
+                    keys[i] = pair.Key;
                     ages[i++] = unchecked((uint)(now - pair.Value.When));
-                Array.Sort(ages);
-                uint limit = ages[ages.Length - ages.Length / 8];
-                dead.Clear();
-                foreach (var pair in entries)
-                    if (unchecked((uint)(now - pair.Value.When)) >= limit)
-                        dead.Add(pair.Key);
-                foreach (var key in dead)
-                    entries.Remove(key);
+                }
+                Array.Sort(ages, keys);
+                for (i = ages.Length - ages.Length / 8; i < ages.Length; i++)
+                    entries.Remove(keys[i]);
             }
         }
 

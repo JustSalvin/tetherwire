@@ -137,6 +137,19 @@ static class Tests
         Check(flows.Allow(1, false, 20, PacketFilter.Reopen), "Reopen flow");
         Check(flows.Allow(1, true, 35, PacketFilter.Keep), "Reply after reopen");
 
+        // A full table loses its oldest eighth, and only that, even when every flow has the same age.
+        var full = new PacketFilter.FlowTable(1000000, 1000000);
+        for (ulong k = 0; k < 65536; k++)
+            full.Allow(k, false, 1, PacketFilter.Keep);
+        full.Allow(65536, false, 2, PacketFilter.Keep);
+        Check(full.Count == 65536 - 8192 + 1, "Eviction with equal ages left " + full.Count + " flows");
+        var aged = new PacketFilter.FlowTable(1000000, 1000000);
+        for (ulong k = 0; k < 65536; k++)
+            aged.Allow(k, false, (int)(k / 16), PacketFilter.Keep);
+        aged.Allow(65536, false, 5000, PacketFilter.Keep);
+        Check(aged.Count == 65536 - 8192 + 1 && !aged.Allow(8191, true, 5000, PacketFilter.Keep) &&
+              aged.Allow(8192, true, 5000, PacketFilter.Keep), "Eviction of the oldest flows");
+
         var filter = new PacketFilter(new Lease { Ip = new byte[] { 172, 20, 10, 2 } });
         var packet = Lease.Copy(Ack(1), 14, 40);
         new byte[] { 172, 20, 10, 2, 8, 8, 8, 8, 128, 1, 1, 187 }.CopyTo(packet, 12);
