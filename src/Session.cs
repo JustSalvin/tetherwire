@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Threading;
 
@@ -45,7 +44,7 @@ namespace IPhoneUsb
         public string Address { get { return lease.Address; } }
         long Now
         {
-            get { return (Stopwatch.GetTimestamp() - lease.Granted) / Stopwatch.Frequency; }
+            get { return lease.Age; }
         }
 
         Session(Tunnel t, Lease a, string id, Transfers tx)
@@ -70,7 +69,7 @@ namespace IPhoneUsb
                 using (var tun = new Tunnel())
                 {
                     stage("Preparing network adapter");
-                    tun.Open(lease, Renewal.Duration(lease.Seconds) - 10, Routes.Configure);
+                    tun.Open(lease, Renewal.Duration(lease.Seconds) - 10 - (int)lease.Age, Routes.Configure);
                     Routes.SetDns(tun);
                     if (SessionStop.Stop)
                         throw new OperationCanceledException();

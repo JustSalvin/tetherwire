@@ -76,8 +76,9 @@ namespace IPhoneUsb
         public static readonly byte[] Phone = { 172, 20, 10, 1 };
         public byte[] Mac, Peer, Ip;
         public uint Seconds;
-        // Lease times count from the reply, not from the end of the adapter setup.
-        public readonly long Granted = Stopwatch.GetTimestamp();
+        // Lease times count from when the request was sent (RFC 2131 4.4.5), like renewals.
+        public long Granted = Stopwatch.GetTimestamp();
+        public long Age { get { return (Stopwatch.GetTimestamp() - Granted) / Stopwatch.Frequency; } }
         public bool RouterConfirmed;
         public string Address { get { return new IPAddress(Ip).ToString(); } }
 
@@ -317,7 +318,9 @@ namespace IPhoneUsb
             usb.Start();
             Lease offer = Receive(usb, Discover(mac, id), mac, id, 2);
             Log.Write("DHCPOFFER " + offer.Address);
+            long sent = Stopwatch.GetTimestamp();
             Lease ack = Receive(usb, Request(offer, id), mac, id, 5);
+            ack.Granted = sent;
             if (!Lease.Same(ack.Ip, 0, offer.Ip) || !Lease.Same(ack.Peer, 0, offer.Peer) || ack.Seconds < 60)
                 throw new IOException("Invalid or short DHCP lease.");
             Log.Write("DHCPACK " + ack.Address + "/28, lease " + ack.Seconds + " s");
