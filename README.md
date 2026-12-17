@@ -16,8 +16,9 @@ Actual speed depends on the phone, cellular network and USB connection.
 
 - Windows 10 or 11, x64, with .NET Framework 4.8 and administrator access.
 - One unlocked iPhone, a USB data cable and a mobile plan with Personal Hotspot.
-- The bundled driver targets `USB\VID_05AC&PID_12A8&MI_02`. Pairing uses WinUSB
-  on interface 1. Other USB hardware IDs are unsupported.
+- The bundled driver targets `USB\VID_05AC&PID_12A8&MI_02`. Pairing goes through
+  Apple Mobile Device Service when it runs, otherwise WinUSB on interface 1.
+  Other USB hardware IDs are unsupported.
 
 ## Quick start
 
@@ -40,7 +41,7 @@ the app. Both **Disable** and **Exit** leave the libusbK driver installed.
 | Component | What changes |
 | --- | --- |
 | USB driver | The installer binds libusbK to network interface 2. It trusts the bundled Zadig catalog certificate in the local machine's Root and Trusted Publishers stores. The [third-party notes](THIRD_PARTY.md) include its thumbprint. |
-| USB configuration | The app may switch USB configurations and temporarily remove Apple or Windows filter entries on the iPhone interfaces. It saves the previous settings for restoration. Reconnecting the cable applies the restored settings. |
+| USB configuration | If the iPhone network interface is missing, the app may switch USB configurations. Without Apple Mobile Device Service it may suspend Apple filter entries on the pairing interface. It saves the previous settings for restoration. Reconnecting the cable applies the restored settings. |
 | Network | During a session the app adds a low-metric default route and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. |
 | Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\iPhoneUSB` and registers an elevated scheduled task named `iPhoneUSB`. Toggle it off to remove the task. |
 | Local files | Native components are extracted to `%ProgramFiles%\iPhoneUSB` as needed. New pairing records are stored in `%ProgramData%\iPhoneUSB\pairing`. Windows DPAPI protects the host private key. |
@@ -65,8 +66,8 @@ This keeps pairing records and logs on the PC.
   for iPhone drivers.
 - **Hotspot unavailable** — Unlock the phone, check Personal Hotspot and reconnect
   the cable. Disconnect any Wi-Fi or Bluetooth connection to the same hotspot.
-- **Apple Devices cannot see the iPhone** — Choose **Disable**, then reconnect
-  the cable. To use Apple's USB networking again, follow the removal steps above.
+- **Apple Devices cannot see the iPhone** — Make sure Apple Mobile Device Service
+  is running. Otherwise choose **Disable**, then reconnect the cable. To use Apple's USB networking again, follow the removal steps above.
 - **Still stuck** — Choose **Options → Open log**. The log lives at
   `%LOCALAPPDATA%\iPhoneUSB\iPhoneUSB.log`. Redact device IDs and personal
   paths before sharing excerpts. Never upload pairing records.

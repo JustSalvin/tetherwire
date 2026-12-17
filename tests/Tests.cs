@@ -456,10 +456,40 @@ static class Tests
         Check(String.Join(",", pipe.Lengths) == "512,0,1024,0", "Zero-length writes for 512-byte packets");
     }
 
+    static Dictionary<string, object> Device(long id, string type)
+    {
+        var props = new Dictionary<string, object>();
+        props["ConnectionType"] = type;
+        var d = new Dictionary<string, object>();
+        d["DeviceID"] = id;
+        d["Properties"] = props;
+        return d;
+    }
+
+    static void AppleServiceMessages()
+    {
+        var q = new Dictionary<string, object>();
+        q["MessageType"] = "ListDevices";
+        byte[] f = AppleService.Frame(q);
+        Check(BitConverter.ToInt32(f, 0) == f.Length && BitConverter.ToInt32(f, 4) == 1 &&
+              BitConverter.ToInt32(f, 8) == 8 && BitConverter.ToInt32(f, 12) == 1, "usbmux header");
+        var back = AppleService.Read(new MemoryStream(f));
+        Check(back["MessageType"] as string == "ListDevices", "usbmux plist round trip");
+        Check(Throws(() => AppleService.Read(new MemoryStream(new byte[16]))), "usbmux short header rejected");
+
+        var reply = new Dictionary<string, object>();
+        reply["DeviceList"] = new List<object> { Device(3, "Network"), Device(7, "USB"), Device(9, "USB") };
+        Check(AppleService.FirstUsbDevice(Plist.Read(Plist.Write(reply))) == 7, "First USB device chosen");
+        reply["DeviceList"] = new List<object> { Device(3, "Network") };
+        Check(AppleService.FirstUsbDevice(reply) == -1, "Wi-Fi devices ignored");
+        Check(AppleService.FirstUsbDevice(new Dictionary<string, object>()) == -1, "Empty device list");
+    }
+
     static void Main()
     {
         Acknowledgements();
         ZeroLengthPackets();
+        AppleServiceMessages();
         Frames();
         Filtering();
         DhcpReplies();

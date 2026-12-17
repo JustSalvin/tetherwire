@@ -168,9 +168,20 @@ namespace IPhoneUsb
             return d.TryGetValue(key, out v) ? v as string : null;
         }
 
+        // Prefer Apple Mobile Device Service, which owns interface 1 while it runs: this leaves Apple's
+        // drivers and the registry untouched. Otherwise use WinUSB on interface 1.
         // A missing Apple driver is reported only if DHCP also fails.
         public static string Unlock(Action<string, string> show)
         {
+            using (Stream service = AppleService.Connect(LockdownPort, 5000))
+            {
+                if (service != null)
+                {
+                    Log.Write("Pairing through Apple Mobile Device Service");
+                    Activate(service, show);
+                    return null;
+                }
+            }
             string why;
             bool missing;
             string path = MuxPath(out why, out missing);
@@ -194,30 +205,7 @@ namespace IPhoneUsb
                 var c = mux.Connect(LockdownPort);
                 try
                 {
-                    var ld = new Lockdown(c);
-                    var r = ld.Call(Req("QueryType"));
-                    if (Str(r, "Type") != "com.apple.mobile.lockdown")
-                        throw new IOException("iPhone lockdown service unavailable (" + Str(r, "Type") +
-                                              ").");
-                    var q = Req("GetValue");
-                    q["Key"] = "UniqueDeviceID";
-                    string udid = Str(ld.Call(q), "Value");
-                    if (!PairingRecord.ValidId(udid))
-                        throw new IOException("Invalid iPhone identifier.");
-                    var rec = PairingRecord.Load(udid);
-                    if (rec != null)
-                    {
-                        string err = StartSession(ld, c, rec);
-                        if (err == null)
-                            return null;
-                        if (err != "InvalidHostID")
-                            throw new IOException("The iPhone rejected the session: " + err);
-                        Log.Write("The iPhone no longer recognizes this PC. Pairing again.");
-                    }
-                    rec = Pair(ld, udid, show);
-                    string err2 = StartSession(ld, c, rec);
-                    if (err2 != null)
-                        throw new IOException("The iPhone rejected the session: " + err2);
+                    Activate(c, show);
                     return null;
                 }
                 finally
@@ -225,6 +213,34 @@ namespace IPhoneUsb
                     c.Close();
                 }
             }
+        }
+
+        // Start a session with the saved record, pairing again if the iPhone no longer knows this PC.
+        static void Activate(Stream c, Action<string, string> show)
+        {
+            var ld = new Lockdown(c);
+            var r = ld.Call(Req("QueryType"));
+            if (Str(r, "Type") != "com.apple.mobile.lockdown")
+                throw new IOException("iPhone lockdown service unavailable (" + Str(r, "Type") + ").");
+            var q = Req("GetValue");
+            q["Key"] = "UniqueDeviceID";
+            string udid = Str(ld.Call(q), "Value");
+            if (!PairingRecord.ValidId(udid))
+                throw new IOException("Invalid iPhone identifier.");
+            var rec = PairingRecord.Load(udid);
+            if (rec != null)
+            {
+                string err = StartSession(ld, c, rec);
+                if (err == null)
+                    return;
+                if (err != "InvalidHostID")
+                    throw new IOException("The iPhone rejected the session: " + err);
+                Log.Write("The iPhone no longer recognizes this PC. Pairing again.");
+            }
+            rec = Pair(ld, udid, show);
+            string err2 = StartSession(ld, c, rec);
+            if (err2 != null)
+                throw new IOException("The iPhone rejected the session: " + err2);
         }
 
         static PairingRecord Pair(Lockdown ld, string udid, Action<string, string> show)
@@ -368,13 +384,14 @@ namespace IPhoneUsb
             Buffer.BlockCopy(x, 0, b, 4, x.Length);
             s.Write(b, 0, b.Length);
             s.Flush();
-            byte[] head = Exactly(4);
+            byte[] head = Exactly(s, 4);
             int len = Mux.Get32(head, 0);
             if (len <= 0 || len > 1 << 20)
                 throw new IOException("Invalid lockdown response.");
-            return Plist.Read(Exactly(len));
+            return Plist.Read(Exactly(s, len));
         }
-        byte[] Exactly(int n)
+
+        internal static byte[] Exactly(Stream s, int n)
         {
             var b = new byte[n];
             for (int got = 0; got < n;)

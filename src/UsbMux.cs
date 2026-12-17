@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -422,6 +425,136 @@ namespace IPhoneUsb
         public override void SetLength(long v)
         {
             throw new NotSupportedException();
+        }
+    }
+
+    // Apple Mobile Device Service speaks the usbmuxd protocol on 127.0.0.1:27015.
+    static class AppleService
+    {
+        const int Port = 27015;
+
+        // A stream to a port on the first USB iPhone the service lists, or null if the service is not
+        // running, lists no USB iPhone within waitMs, or refuses the connection.
+        public static Stream Connect(ushort port, int waitMs)
+        {
+            NetworkStream c = null;
+            try
+            {
+                long device;
+                for (int waited = 0;; waited += 500)
+                {
+                    using (var s = Open())
+                    {
+                        if (s == null)
+                            return null;
+                        device = FirstUsbDevice(Call(s, Request("ListDevices")));
+                    }
+                    if (device >= 0)
+                        break;
+                    if (waited >= waitMs)
+                        return null;
+                    if (SessionStop.WaitForStop(500))
+                        throw new OperationCanceledException();
+                }
+                c = Open();
+                if (c == null)
+                    return null;
+                var q = Request("Connect");
+                q["DeviceID"] = device;
+                q["PortNumber"] = (long)(ushort)IPAddress.HostToNetworkOrder(unchecked((short)port));
+                object result;
+                Call(c, q).TryGetValue("Number", out result);
+                if (result is long && (long)result == 0)
+                {
+                    var open = c;
+                    c = null;
+                    return open;
+                }
+                Log.Write("Apple Mobile Device Service refused the connection (" + result + ")");
+                return null;
+            }
+            catch (IOException e)
+            {
+                Log.Write("Apple Mobile Device Service: " + e.Message);
+                return null;
+            }
+            finally
+            {
+                if (c != null)
+                    c.Dispose();
+            }
+        }
+
+        static NetworkStream Open()
+        {
+            var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                IAsyncResult pending = sock.BeginConnect(IPAddress.Loopback, Port, null, null);
+                if (pending.AsyncWaitHandle.WaitOne(500))
+                {
+                    sock.EndConnect(pending);
+                    return new NetworkStream(sock, true) { ReadTimeout = 15000, WriteTimeout = 15000 };
+                }
+            }
+            catch (SocketException)
+            {
+            }
+            sock.Close();
+            return null;
+        }
+
+        static Dictionary<string, object> Request(string type)
+        {
+            var q = new Dictionary<string, object>();
+            q["MessageType"] = type;
+            q["ProgName"] = "iPhoneUSB";
+            q["ClientVersionString"] = "iPhoneUSB";
+            return q;
+        }
+
+        static Dictionary<string, object> Call(Stream s, Dictionary<string, object> q)
+        {
+            byte[] f = Frame(q);
+            s.Write(f, 0, f.Length);
+            return Read(s);
+        }
+
+        // Header: total length, version 1, message 8 (plist), tag; little-endian. Then an XML plist.
+        internal static byte[] Frame(Dictionary<string, object> q)
+        {
+            byte[] body = Plist.Write(q);
+            var b = new byte[16 + body.Length];
+            int[] head = { b.Length, 1, 8, 1 };
+            for (int i = 0; i < 4; i++)
+                Buffer.BlockCopy(BitConverter.GetBytes(head[i]), 0, b, 4 * i, 4);
+            Buffer.BlockCopy(body, 0, b, 16, body.Length);
+            return b;
+        }
+
+        internal static Dictionary<string, object> Read(Stream s)
+        {
+            byte[] h = Lockdown.Exactly(s, 16);
+            int len = BitConverter.ToInt32(h, 0);
+            if (len < 16 || len > 1 << 20 || BitConverter.ToInt32(h, 8) != 8)
+                throw new IOException("Invalid reply.");
+            return Plist.Read(Lockdown.Exactly(s, len - 16));
+        }
+
+        internal static long FirstUsbDevice(Dictionary<string, object> reply)
+        {
+            object list;
+            reply.TryGetValue("DeviceList", out list);
+            foreach (object item in list as List<object> ?? new List<object>())
+            {
+                var d = item as Dictionary<string, object>;
+                object props, type, id;
+                if (d != null && d.TryGetValue("Properties", out props) && props is Dictionary<string, object> &&
+                    ((Dictionary<string, object>)props).TryGetValue("ConnectionType", out type) &&
+                    type as string == "USB" && d.TryGetValue("DeviceID", out id) && id is long)
+                    return (long)id;
+            }
+            return -1;
         }
     }
 }
