@@ -142,10 +142,12 @@ namespace IPhoneUsb
             else
                 return false;
             ulong key = ((ulong)peer << 32) | ports;
-            int now = Environment.TickCount;
             bool reply = input || error;
             lock (gate)
             {
+                // Read the clock under the lock. A reply that waited here while the send thread refreshed
+                // the flow would otherwise look 49 days old, and the flow would be dropped.
+                int now = Environment.TickCount;
                 if (proto == 6)
                 {
                     if (!reply)

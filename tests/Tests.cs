@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading;
 using IPhoneUsb;
 using Microsoft.Win32;
 
@@ -148,6 +150,36 @@ static class Tests
         packet[8] = 64;
         packet[16] = 10;
         Check(filter.Accept(packet, 0, 40, false) == 0, "Private destination");
+    }
+
+    // The receive thread waits for the filter lock while the send thread refreshes the same flow with a
+    // later clock tick. The reply must still be accepted.
+    static void FilterClockRace()
+    {
+        var filter = new PacketFilter(new Lease { Ip = new byte[] { 172, 20, 10, 2 } });
+        var packet = Lease.Copy(Ack(1), 14, 40);
+        new byte[] { 172, 20, 10, 2, 8, 8, 8, 8, 128, 1, 1, 187 }.CopyTo(packet, 12);
+        var reply = (byte[])packet.Clone();
+        new byte[] { 8, 8, 8, 8, 172, 20, 10, 2, 1, 187, 128, 1 }.CopyTo(reply, 12);
+        Check(filter.Accept(packet, 0, 40, false) == 40, "Race: outgoing TCP packet");
+        object gate = typeof(PacketFilter).GetField("gate", BindingFlags.NonPublic | BindingFlags.Instance)
+                          .GetValue(filter);
+        int accepted = -1;
+        var receiver = new Thread(() => accepted = filter.Accept(reply, 0, 40, true));
+        lock (gate)
+        {
+            receiver.Start();
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+            while ((receiver.ThreadState & ThreadState.WaitSleepJoin) == 0 && waited.ElapsedMilliseconds < 2000)
+                Thread.Sleep(1);
+            int tick = Environment.TickCount;
+            while (Environment.TickCount == tick)
+                Thread.Sleep(1);
+            // The lock is reentrant: this thread refreshes the flow with the newer tick.
+            Check(filter.Accept(packet, 0, 40, false) == 40, "Race: newer outgoing packet");
+        }
+        receiver.Join();
+        Check(accepted == 40, "Race: reply that waited for the filter lock");
     }
 
     static readonly byte[] ClientMac = { 2, 0, 0, 0, 0, 1 }, PhoneMac = { 2, 0, 0, 0, 0, 2 }, Xid = { 1, 2, 3, 4 };
@@ -532,6 +564,7 @@ static class Tests
         Acknowledgements();
         ZeroLengthPackets();
         IndependentRestore();
+        FilterClockRace();
         AppleServiceMessages();
         Frames();
         Filtering();
