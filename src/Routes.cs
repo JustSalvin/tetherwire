@@ -113,9 +113,15 @@ namespace Tetherwire
             return row;
         }
 
-        // Use a low metric to prefer the phone during tethering.
-        public static void Configure(Tunnel tun)
+        // Windows sends traffic through the default route with the lowest total metric. First wins over the other
+        // adapters. Last loses to them, as it is far above the automatic metrics (tens, plus 256 with a static
+        // gateway): the phone then carries only what no other adapter can.
+        const uint First = 1, Last = 5000;
+
+        // Also called during a session, when the user changes the preference.
+        public static void Configure(Tunnel tun, bool preferred)
         {
+            uint metric = preferred ? First : Last;
             if (tun.Index == 0 || tun.Luid == 0)
                 throw new IOException("Invalid Tetherwire adapter.");
             IpIf r = Get(tun.Index);
@@ -123,7 +129,7 @@ namespace Tetherwire
                 throw new IOException("Unexpected Tetherwire adapter configuration.");
             r.Forward = 0; // On if the PC routes between its adapters
             r.Automatic = 0;
-            r.Metric = 1;
+            r.Metric = metric;
             r.Site = 0;
             r.Mtu = Frames.Mtu;
             // The iPhone assigns the only address on this point-to-point link, so duplicate address
@@ -131,19 +137,19 @@ namespace Tetherwire
             r.DadTransmits = 0;
             Check(SetIpInterfaceEntry(ref r), "Configuring Tetherwire adapter");
             r = Get(tun.Index);
-            if (r.Luid != tun.Luid || r.Mtu != Frames.Mtu || r.Metric != 1 || r.Automatic != 0 ||
+            if (r.Luid != tun.Luid || r.Mtu != Frames.Mtu || r.Metric != metric || r.Automatic != 0 ||
                 r.DadTransmits != 0 || r.Forward != 0)
                 throw new IOException("Windows did not apply the requested metric or MTU.");
             // Windows gives IPv6 Wintun's MTU of 65535. With the Ethernet MTU it fragments large datagrams instead, and
-            // every IPv6 packet fits the send buffer and gets the local refusal. The metric makes the refusal route win
-            // over another adapter's IPv6 default route, as the IPv4 route does. IPv6 may be disabled.
+            // every IPv6 packet fits the send buffer and gets the local refusal. The metric ranks the refusal
+            // route against another adapter's IPv6 default route like the IPv4 route. IPv6 may be disabled.
             var v6 = new IpIf { Family = 23, Index = tun.Index };
             if (GetIpInterfaceEntry(ref v6) == 0 && v6.Luid == tun.Luid &&
-                (v6.Mtu != Frames.Mtu || v6.Automatic != 0 || v6.Metric != 1))
+                (v6.Mtu != Frames.Mtu || v6.Automatic != 0 || v6.Metric != metric))
             {
                 v6.Mtu = Frames.Mtu;
                 v6.Automatic = 0;
-                v6.Metric = 1;
+                v6.Metric = metric;
                 if (SetIpInterfaceEntry(ref v6) != 0)
                     Log.Write("Could not set the IPv6 MTU and metric of the Tetherwire adapter");
             }

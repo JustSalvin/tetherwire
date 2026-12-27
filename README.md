@@ -7,8 +7,9 @@ Actual speed depends on the phone, cellular network and USB connection.
 
 > **Before you run it**
 >
-> A successful connection makes the iPhone the preferred Internet route, even
-> with Ethernet or Wi-Fi connected. Installing the bundled driver replaces
+> By default, a successful connection makes the iPhone the preferred Internet
+> route, even with Ethernet or Wi-Fi connected. To keep using those first, turn off
+> **Options → Prefer iPhone over other networks**. Installing the bundled driver replaces
 > Apple's USB networking driver on the matching interface and adds a driver
 > certificate to two machine-wide Windows trust stores. See [Windows changes](#windows-changes).
 
@@ -39,13 +40,18 @@ Actual speed depends on the phone, cellular network and USB connection.
 Choose **Disable** to stop tethering or **Enable** to reconnect. **Exit** closes
 the app. Both **Disable** and **Exit** leave the libusbK driver installed.
 
+Turn off **Options → Prefer iPhone over other networks** to keep the iPhone connected
+as a backup: Windows uses it only when no other network offers an Internet route. The
+choice is remembered and also applies to an active connection. Connections already open
+stay on the network they started on.
+
 ## Windows changes
 
 | Component | What changes |
 | --- | --- |
 | USB driver | The installer binds libusbK to network interface 2. Its package also copies `libusbK.dll` and `libusb0.dll` to System32 and SysWOW64. It trusts the bundled Zadig catalog certificate in the local machine's Root and Trusted Publishers stores. The [third-party notes](THIRD_PARTY.md) include its thumbprint. |
 | USB configuration | If the iPhone network interface is missing, the app may switch the USB configuration and suspend Apple's filter on the iPhone device. If Apple Mobile Device Service is not running or cannot see the iPhone, the app may suspend Apple's filters on the pairing interface. It saves the previous settings and restores them on Disable, Exit and the next start. Reconnecting the cable applies the restored settings. |
-| Network | The first session installs the Wintun network driver, which stays in the Windows driver store. During a session the app adds a low-metric default route and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. |
+| Network | The first session installs the Wintun network driver, which stays in the Windows driver store. During a session the app adds a default route, with a low metric or, if the iPhone is not preferred, a high one, and sets `1.1.1.1` and `1.0.0.1` as DNS servers on the virtual adapter. Other adapters stay enabled. More specific routes can still use them. The preference is stored in `HKLM\SOFTWARE\Tetherwire`. |
 | Startup | **Options → Start at sign-in** is optional. It copies the executable to `%ProgramFiles%\Tetherwire` and registers an elevated scheduled task named `Tetherwire` followed by your user's SID. Starting another version by hand while that copy is not running replaces it. Toggle it off to remove the task; the copy stays, since another user's task may start it. |
 | Local files | Native components are extracted to `%ProgramFiles%\Tetherwire` as needed. Pairing records and logs are stored there too, in `pairing` (administrators only) and `logs`. Windows DPAPI protects the host private key. |
 
@@ -110,7 +116,7 @@ No phone or elevation is required. The tests briefly use a temporary key under
 - `src/Usb*.cs`, `Devices.cs` and `Pairing*.cs` handle USB access, mode switching and device trust.
 - `src/Session.cs` connects the packet processing code in `Protocol.cs`,
   `PacketFilter.cs` and `AckBatch.cs` to `Tunnel.cs` and `Routes.cs`.
-- `src/Setup.cs` manages native files, driver installation and startup; `Log.cs` the log.
+- `src/Setup.cs` manages native files, driver installation, the network preference and startup; `Log.cs` the log.
 - `vendor/` contains the embedded dependencies and [third-party notices](THIRD_PARTY.md).
 
 ## License

@@ -12,10 +12,11 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace Tetherwire
 {
-    // Embedded files, the data folders, the driver and its certificate, and start at sign-in.
+    // Embedded files, the data folders, the driver and its certificate, the network preference and start at sign-in.
     static class Setup
     {
         public static readonly string Folder =
@@ -379,6 +380,46 @@ namespace Tetherwire
                     store.Close();
                 }
             }
+        }
+
+        // Whether the iPhone takes over from the other networks (the default) or only stands in for them. Kept
+        // machine-wide, like the routes it affects.
+        const string PreferenceKey = @"SOFTWARE\Tetherwire", PreferenceValue = "PreferPhone";
+        static volatile bool preferPhone = true;
+        public static bool PreferPhone { get { return preferPhone; } }
+
+        internal static void LoadPreference()
+        {
+            try
+            {
+                preferPhone = ReadPreference(Registry.LocalMachine, PreferenceKey);
+            }
+            catch (Exception e)
+            {
+                Log.Write("Could not read the network preference: " + Log.Describe(e));
+            }
+        }
+
+        // An open session applies the change within a second.
+        public static void SetPreferPhone(bool on)
+        {
+            WritePreference(Registry.LocalMachine, PreferenceKey, on);
+            preferPhone = on;
+        }
+
+        internal static bool ReadPreference(RegistryKey hive, string path)
+        {
+            using (var k = hive.OpenSubKey(path))
+            {
+                object v = k == null ? null : k.GetValue(PreferenceValue);
+                return !(v is int) || (int)v != 0;
+            }
+        }
+
+        internal static void WritePreference(RegistryKey hive, string path, bool on)
+        {
+            using (var k = hive.CreateSubKey(path))
+                k.SetValue(PreferenceValue, on ? 1 : 0, RegistryValueKind.DWord);
         }
 
         // An optional per-user task runs the protected copy at sign-in. Its name includes the user's SID, so

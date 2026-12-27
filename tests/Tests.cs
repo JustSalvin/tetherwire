@@ -812,6 +812,24 @@ static class Tests
         }
     }
 
+    // The iPhone is preferred unless the user turned that off.
+    static void NetworkPreference()
+    {
+        string path = @"Software\Tetherwire-tests-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            Check(Setup.ReadPreference(Registry.CurrentUser, path), "iPhone preferred by default");
+            Setup.WritePreference(Registry.CurrentUser, path, false);
+            Check(!Setup.ReadPreference(Registry.CurrentUser, path), "Preference turned off");
+            Setup.WritePreference(Registry.CurrentUser, path, true);
+            Check(Setup.ReadPreference(Registry.CurrentUser, path), "Preference turned on again");
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(path, false);
+        }
+    }
+
     // A reply nested deeper than lockdown ever nests is refused instead of overflowing the stack.
     static void PropertyListDepth()
     {
@@ -890,6 +908,7 @@ static class Tests
         Acknowledgements();
         ZeroLengthPackets();
         IndependentRestore();
+        NetworkPreference();
         FilterClockRace();
         PendingReads();
         AppleServiceMessages();

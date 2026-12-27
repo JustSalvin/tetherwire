@@ -61,6 +61,7 @@ namespace Tetherwire
                     }
                     Setup.HoldImage();
                     Setup.UpdateAutostartCopy();
+                    Setup.LoadPreference();
                     Tunnel.CheckWindows();
                     using (var tray = new Tray())
                     {
@@ -123,7 +124,7 @@ namespace Tetherwire
     {
         readonly NotifyIcon icon = new NotifyIcon();
         readonly TrayMenu menu;
-        readonly TrayMenu.Item status, detail, speed, toggle, driver, autostart, options, exit;
+        readonly TrayMenu.Item status, detail, speed, toggle, driver, autostart, prefer, options, exit;
         bool menuOpen, asking; // asking: the driver prompt is open
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
         readonly DeviceWindow ui = new DeviceWindow();
@@ -151,8 +152,10 @@ namespace Tetherwire
             } };
             driver = new TrayMenu.Item { Text = "Install iPhone driver...", Click = delegate { AskDriver(); } };
             autostart = new TrayMenu.Item { Text = "Start at sign-in", Click = delegate { ToggleAutostart(); } };
+            prefer = new TrayMenu.Item { Text = "Prefer iPhone over other networks",
+                                         Click = delegate { TogglePreference(); } };
             options = new TrayMenu.Item { Text = "Options", Items = new[] {
-                autostart, new TrayMenu.Item { Text = "Open log", Click = delegate { OpenLog(); } },
+                autostart, prefer, new TrayMenu.Item { Text = "Open log", Click = delegate { OpenLog(); } },
                 TrayMenu.Item.Separator,
                 new TrayMenu.Item { Text = "Remove iPhone driver...", Click = delegate { RemoveDriver(); } }
             } };
@@ -283,6 +286,7 @@ namespace Tetherwire
             {
                 Refresh();
                 autostart.Checked = Setup.AutostartEnabled();
+                prefer.Checked = Setup.PreferPhone;
                 var items = new List<TrayMenu.Item> { status };
                 if (detail.Text.Length > 0)
                     items.Add(detail);
@@ -470,6 +474,19 @@ namespace Tetherwire
             catch (Exception e)
             {
                 MessageBox.Show("Could not change startup settings.\n\n" + Log.Describe(e),
+                                App.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        void TogglePreference()
+        {
+            try
+            {
+                Setup.SetPreferPhone(!Setup.PreferPhone);
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show("Could not save the network preference.\n\n" + Log.Describe(e),
                                 App.Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }

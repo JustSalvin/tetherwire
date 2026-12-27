@@ -77,7 +77,7 @@ namespace Tetherwire
         IntPtr adapter, session;
         IntPtr[] waits; // The adapter's read event, then the session stop
         Row row;
-        bool assigned;
+        bool assigned, preferred; // preferred: the choice last applied to the adapter
         public uint Index { get; private set; }
         public ulong Luid { get { return Index != 0 ? row.Luid : 0; } }
 
@@ -167,7 +167,8 @@ namespace Tetherwire
             uint idx;
             Routes.Check(ConvertInterfaceLuidToIndex(ref row.Luid, out idx), "Interface index");
             Index = idx;
-            Routes.Configure(this);
+            preferred = Setup.PreferPhone;
+            Routes.Configure(this, preferred);
             row.Family = 2;
             row.Ip = BitConverter.ToUInt32(lease.Ip, 0);
             row.Prefix = 28;
@@ -191,6 +192,18 @@ namespace Tetherwire
             if (SessionStop.Stop)
                 throw new OperationCanceledException();
             throw new IOException("Windows did not activate the address on Tetherwire.");
+        }
+
+        // Apply a preference changed during the session. Open connections stay on the network they started on.
+        public void UpdatePreference()
+        {
+            bool wanted = Setup.PreferPhone;
+            if (wanted == preferred)
+                return;
+            Routes.Configure(this, wanted);
+            preferred = wanted;
+            Log.Write(wanted ? "The iPhone now has priority over other networks"
+                             : "Other networks now have priority over the iPhone");
         }
 
         public void RenewAddress(int seconds)

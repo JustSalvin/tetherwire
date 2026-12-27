@@ -319,7 +319,7 @@ namespace Tetherwire
             return Math.Max(1, Math.Min(120, renewal.Left(now)));
         }
 
-        // Watch USB progress and renew the lease and routes.
+        // Watch USB progress, renew the lease and routes, and follow the network preference.
         void Control(Action<Session> online)
         {
             if (SessionStop.Stop)
@@ -350,6 +350,7 @@ namespace Tetherwire
                             throw new IOException("iPhone disconnected.");
                         check = now + 4;
                     }
+                    tun.UpdatePreference();
                     bool renewed = renewal.Tick(now, dhcp, renewAddress);
                     if (renewed)
                         Log.Write("Lease renewed. " + Health());
